@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Claude Bridge Relay",
+  "version": "0.1.0",
+  "description": "Native host communication relay for Chrome extensions",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "128": "icon-128.png"
+  },
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Claude Bridge Relay",
+    "default_popup": "popup/status.html"
+  },
+  "permissions": [
+    "nativeMessaging",
+    "storage"
+  ],
+  "externally_connectable": {
+    "ids": ["*"]
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; connect-src 'self' ws://localhost:* ws://127.0.0.1:*"
+  }
+}

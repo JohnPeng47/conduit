@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Bridge Status</title>
+  <link rel="stylesheet" href="status.css">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Claude Bridge Relay</h1>
+      <div class="status-indicator" id="statusIndicator">
+        <span class="dot"></span>
+        <span class="label" id="statusLabel">Connecting...</span>
+      </div>
+    </header>
+
+    <section class="section">
+      <h2>Host</h2>
+      <div class="info-grid">
+        <div class="info-row">
+          <span class="key">Status</span>
+          <span class="value" id="hostStatus">--</span>
+        </div>
+        <div class="info-row">
+          <span class="key">Uptime</span>
+          <span class="value" id="hostUptime">--</span>
+        </div>
+        <div class="info-row">
+          <span class="key">WS Port</span>
+          <span class="value" id="wsPort">--</span>
+        </div>
+        <div class="info-row">
+          <span class="key">Reconnects</span>
+          <span class="value" id="reconnectAttempts">0</span>
+        </div>
+      </div>
+      <button id="reconnectBtn" class="btn">Reconnect</button>
+    </section>
+
+    <section class="section">
+      <h2>Connected Clients <span class="badge" id="clientCount">0</span></h2>
+      <div id="clientList" class="client-list">
+        <div class="empty">No clients connected</div>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>Recent Messages</h2>
+      <div id="messageLog" class="message-log">
+        <div class="empty">No messages yet</div>
+      </div>
+    </section>
+  </div>
+  <script src="status.js" type="module"></script>
+</body>
+</html>
