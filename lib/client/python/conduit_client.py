@@ -1,36 +1,27 @@
 """
-Bridge WebSocket Client (Python)
+Conduit WebSocket Client (Python)
 
-Generic agent/CLI client for connecting to the conduit relay.
-Sends tool calls to browser extensions and receives results.
-Can also send arbitrary JSON messages that the host forwards
-to the appropriate extension.
+All messages use the ConduitEnvelope format:
+  {extension, id, ts, method, params?, result?, error?}
 
 Usage:
-    import asyncio
     from conduit_client import ConduitClient
 
     async def main():
         client = ConduitClient(name="my-agent")
         await client.connect()
 
-        # Call a browser tool (routed to the extension that registered it)
-        result = await client.tool_call("screenshot", args={"format": "png"})
-        print(result["content"])
-
-        # List available tools across all connected extensions
-        tools = await client.list_tools()
-
-        # Send any arbitrary message (forwarded to matching extension)
-        resp = await client.request({"type": "my_custom_msg", "data": "hello"})
+        result = await client.request("webrig", "tool_call", {
+            "tool": "screenshot", "args": {}, "tool_use_id": "abc"
+        })
+        print(result["result"])
 
         await client.close()
-
-    asyncio.run(main())
 """
 
 import asyncio
 import json
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -44,9 +35,28 @@ DEFAULT_HOST = "localhost"
 DEFAULT_PORT = 8084
 
 
+def _envelope(extension: str, method: str, params: dict | None = None,
+              result: Any = None, error: dict | None = None,
+              msg_id: str | None = None) -> dict:
+    """Build a ConduitEnvelope."""
+    env = {
+        "extension": extension,
+        "id": msg_id or str(uuid.uuid4()),
+        "ts": int(time.time() * 1000),
+        "method": method,
+    }
+    if params is not None:
+        env["params"] = params
+    if result is not None:
+        env["result"] = result
+    if error is not None:
+        env["error"] = error
+    return env
+
+
 @dataclass
 class ConduitClient:
-    """Generic WebSocket client for connecting to the conduit relay as an agent."""
+    """WebSocket client for connecting to conduit as an agent."""
 
     name: str
     host: str = DEFAULT_HOST
@@ -67,14 +77,13 @@ class ConduitClient:
         return self._ws is not None and self._ws.open
 
     async def connect(self):
-        """Connect to the conduit relay and identify as an agent."""
+        """Connect and identify as an agent."""
         self._closed = False
         self._ws = await websockets.connect(self.url)
-        await self._send({"type": "agent_connected", "name": self.name})
+        await self._send(_envelope("_agent", "agent_connected", {"name": self.name}))
         self._receive_task = asyncio.create_task(self._receive_loop())
 
     async def close(self):
-        """Gracefully disconnect."""
         self._closed = True
         if self._receive_task:
             self._receive_task.cancel()
@@ -86,88 +95,84 @@ class ConduitClient:
             await self._ws.close()
             self._ws = None
 
-    async def send(self, msg: dict):
-        """Send any JSON message to the relay (forwarded to appropriate extension)."""
-        await self._send(msg)
+    async def send(self, envelope: dict):
+        """Send a raw envelope."""
+        await self._send(envelope)
 
-    async def request(self, msg: dict, timeout: float = 30.0) -> dict:
-        """Send a message and wait for response matched by tool_use_id or request_id."""
-        request_id = msg.get("tool_use_id") or msg.get("request_id") or str(uuid.uuid4())
-        if "tool_use_id" not in msg and "request_id" not in msg:
-            msg["request_id"] = request_id
+    async def emit(self, extension: str, method: str, params: dict | None = None) -> str:
+        """Build and send an envelope. Returns the message id."""
+        env = _envelope(extension, method, params)
+        await self._send(env)
+        return env["id"]
+
+    async def request(self, extension: str, method: str,
+                      params: dict | None = None, timeout: float = 30.0) -> dict:
+        """Send a request and wait for response matched by id."""
+        env = _envelope(extension, method, params)
+        msg_id = env["id"]
 
         future = asyncio.get_event_loop().create_future()
-        self._pending[request_id] = future
-        await self._send(msg)
+        self._pending[msg_id] = future
+        await self._send(env)
         try:
             return await asyncio.wait_for(future, timeout=timeout)
         except asyncio.TimeoutError:
-            self._pending.pop(request_id, None)
+            self._pending.pop(msg_id, None)
             raise TimeoutError(f"Request timed out after {timeout}s")
 
-    async def tool_call(
-        self,
-        tool: str,
-        args: dict | None = None,
-        tab_id: int | None = None,
-        timeout: float = 30.0,
-    ) -> dict:
-        """Execute a tool on a connected browser extension."""
-        tool_use_id = str(uuid.uuid4())
-        msg = {
-            "type": "tool_call",
+    async def tool_call(self, extension: str, tool: str,
+                        args: dict | None = None, tab_id: int | None = None,
+                        timeout: float = 30.0) -> dict:
+        """Convenience: call a tool on an extension."""
+        params = {
             "tool": tool,
             "args": args or {},
-            "tool_use_id": tool_use_id,
+            "tool_use_id": str(uuid.uuid4()),
         }
         if tab_id is not None:
-            msg["tab_id"] = tab_id
-        return await self.request(msg, timeout)
+            params["tab_id"] = tab_id
+        return await self.request(extension, "tool_call", params, timeout)
 
-    async def list_tools(self, timeout: float = 5.0) -> dict:
-        """Request tool list from connected extensions."""
-        return await self.request({"type": "list_tools"}, timeout)
+    async def list_tools(self, extension: str, timeout: float = 5.0) -> dict:
+        return await self.request(extension, "list_tools", timeout=timeout)
 
-    def on(self, message_type: str, handler: Callable):
-        """Register a handler for a specific inbound message type."""
-        if message_type not in self._handlers:
-            self._handlers[message_type] = []
-        self._handlers[message_type].append(handler)
+    def on(self, method: str, handler: Callable):
+        """Register a handler for a specific inbound method."""
+        if method not in self._handlers:
+            self._handlers[method] = []
+        self._handlers[method].append(handler)
 
     # -- Private --
 
-    async def _send(self, msg: dict):
+    async def _send(self, envelope: dict):
         if not self._ws or not self._ws.open:
             raise ConnectionError("Not connected")
-        await self._ws.send(json.dumps(msg))
+        await self._ws.send(json.dumps(envelope))
 
     async def _receive_loop(self):
         try:
             async for raw in self._ws:
                 try:
-                    msg = json.loads(raw)
+                    envelope = json.loads(raw)
                 except json.JSONDecodeError:
                     continue
 
-                msg_type = msg.get("type", "")
+                method = envelope.get("method", "")
 
-                # Auto-respond to ping
-                if msg_type == "ping":
-                    await self._send({"type": "pong"})
+                if method == "ping":
+                    await self._send(_envelope("_agent", "pong", msg_id=envelope.get("id")))
                     continue
 
-                # Match pending requests by tool_use_id or request_id
-                match_id = msg.get("tool_use_id") or msg.get("request_id")
-                if match_id and match_id in self._pending:
-                    future = self._pending.pop(match_id)
+                msg_id = envelope.get("id")
+                if msg_id and msg_id in self._pending:
+                    future = self._pending.pop(msg_id)
                     if not future.done():
-                        future.set_result(msg)
+                        future.set_result(envelope)
                     continue
 
-                # Dispatch to handlers
-                for handler in self._handlers.get(msg_type, []):
+                for handler in self._handlers.get(method, []):
                     try:
-                        result = handler(msg)
+                        result = handler(envelope)
                         if asyncio.iscoroutine(result):
                             await result
                     except Exception as e:
@@ -177,3 +182,41 @@ class ConduitClient:
             pass
         except asyncio.CancelledError:
             raise
+
+
+class ConduitCLICommand:
+    """Base class for CLI commands installed by conduit.
+
+    Subclass this and implement your CLI logic. The confirm_install
+    method provides a built-in subcommand that verifies the full
+    round-trip: client -> conduit.py -> extension WS -> extension -> back.
+    """
+
+    def __init__(self, extension_name: str, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT):
+        self.extension_name = extension_name
+        self.host = host
+        self.port = port
+
+    async def confirm_install(self) -> bool:
+        """Verify the extension is alive by pinging through the full stack.
+
+        Returns True if the extension responded, False otherwise.
+        """
+        client = ConduitClient(name=f"{self.extension_name}-install-check",
+                               host=self.host, port=self.port)
+        try:
+            await client.connect()
+            resp = await client.request(
+                self.extension_name, "ping", timeout=5.0,
+            )
+            alive = resp.get("method") == "pong" or resp.get("result") is not None
+            if alive:
+                print(f"[conduit] {self.extension_name} extension confirmed alive")
+            else:
+                print(f"[conduit] {self.extension_name} unexpected response: {resp}")
+            return alive
+        except (ConnectionRefusedError, TimeoutError, OSError) as e:
+            print(f"[conduit] {self.extension_name} not reachable: {e}")
+            return False
+        finally:
+            await client.close()

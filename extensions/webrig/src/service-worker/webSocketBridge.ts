@@ -1,12 +1,13 @@
 /**
  * WebRig WebSocket Bridge
  *
- * Connects to the conduit relay via the shared ConduitExtensionClient.
+ * Connects to conduit via ConduitExtensionClient.
  * Registers browser automation tools and handles inbound tool calls.
+ * All messages use ConduitEnvelope format.
  */
 
 import { ConduitExtensionClient } from '../../../../lib/extension/js/ws-client';
-import type { ToolCallMessage } from '../../../../lib/client/js/types';
+import type { ConduitEnvelope } from '../../../../lib/types';
 import { toolRegistry } from '../tools/registry';
 import { tabManager } from './tabManager';
 
@@ -14,19 +15,17 @@ const LOG = '[WebRigBridge]';
 
 const client = new ConduitExtensionClient({
   name: 'webrig',
-  capabilities: ['tool_call', 'list_tools', 'list_tab_groups'],
-  tools: toolRegistry.getAllSchemas(),
 });
 
 // -- Handle inbound tool calls --
 
-client.onMessage<ToolCallMessage>('tool_call', async (msg) => {
-  const toolName = msg.tool;
-  const args = msg.args ?? {};
-  const toolUseId = msg.tool_use_id ?? crypto.randomUUID();
-  let tabId = msg.tab_id;
+client.onMethod('tool_call', async (envelope: ConduitEnvelope) => {
+  const params = (envelope.params || {}) as Record<string, unknown>;
+  const toolName = (params.tool ?? params.toolName ?? params.tool_name) as string;
+  const args = (params.args ?? params.input ?? {}) as Record<string, unknown>;
+  const toolUseId = (params.tool_use_id ?? envelope.id) as string;
+  let tabId = params.tab_id as number | undefined;
 
-  // Auto-detect active tab if none specified
   if (tabId === undefined || tabId === null || tabId === 0) {
     tabId = await resolveActiveTab();
     console.log(`${LOG} Resolved active tab: ${tabId}`);
@@ -43,37 +42,34 @@ client.onMessage<ToolCallMessage>('tool_call', async (msg) => {
       toolUseId,
     });
 
-    client.send({
-      type: 'tool_result',
+    client.respond(envelope, {
       tool_use_id: toolUseId,
       tool_name: toolName,
       content: result.content,
       is_error: result.is_error ?? false,
     });
   } catch (err) {
-    const errorMessage = err instanceof Error ? err.message : String(err);
-    client.send({
-      type: 'tool_result',
-      tool_use_id: toolUseId,
-      tool_name: toolName,
-      content: errorMessage,
-      is_error: true,
-    });
+    client.respondError(envelope, 500, err instanceof Error ? err.message : String(err));
   }
+});
+
+// -- Handle tool listing --
+
+client.onMethod('list_tools', (envelope: ConduitEnvelope) => {
+  client.respond(envelope, {
+    tools: toolRegistry.getAll().map((t) => t.name),
+    tool_schemas: toolRegistry.getAllSchemas(),
+  });
 });
 
 // -- Handle tab group listing --
 
-client.onMessage('list_tab_groups', async () => {
+client.onMethod('list_tab_groups', async (envelope: ConduitEnvelope) => {
   try {
     const groups = await tabManager.getAllBrowserGroups();
-    client.send({ type: 'tab_groups_list', groups });
+    client.respond(envelope, { groups });
   } catch (err) {
-    client.send({
-      type: 'tab_groups_list',
-      groups: [],
-      error: err instanceof Error ? err.message : String(err),
-    });
+    client.respondError(envelope, 500, err instanceof Error ? err.message : String(err));
   }
 });
 

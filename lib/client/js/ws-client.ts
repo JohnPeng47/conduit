@@ -1,44 +1,27 @@
 /**
- * Bridge Agent Client (TypeScript/JS)
+ * Conduit Agent Client (TypeScript/JS)
  *
  * For non-extension clients: CLI tools, agents, scripts.
- * Connects to the conduit relay and can:
- *   - Call tools on connected browser extensions
- *   - Send arbitrary messages (forwarded by host to target extension)
- *   - Receive responses
- *
- * The client does NOT need to know extension-specific message formats.
- * It just sends JSON and gets JSON back. The host routes based on
- * tool registration and connection identity.
+ * All messages are wrapped in ConduitEnvelope with extension routing.
  */
 
-import { DEFAULT_WS_PORT, type ToolResultMessage } from './types';
+import { type ConduitEnvelope, DEFAULT_WS_PORT } from '../../types';
+import type { ToolCallParams } from './types';
 
 export interface AgentClientConfig {
-  /** Agent name for identification */
   name: string;
-  /** WS port (default: 8084) */
   port?: number;
   host?: string;
   autoReconnect?: boolean;
   maxReconnectAttempts?: number;
 }
 
-export type MessageHandler = (msg: Record<string, unknown>) => void;
+export type MessageHandler = (envelope: ConduitEnvelope) => void;
 
 const BASE_DELAY_MS = 1000;
 const MAX_DELAY_MS = 15_000;
 const BACKOFF_FACTOR = 1.5;
 
-/**
- * WebSocket client for connecting to the conduit relay as an agent.
- *
- * Usage:
- *   const client = new ConduitAgentClient({ name: 'my-agent' });
- *   client.onMessage('tool_result', (msg) => console.log(msg));
- *   client.connect();
- *   client.send({ type: 'tool_call', tool: 'screenshot', args: {}, tool_use_id: '123' });
- */
 export class ConduitAgentClient {
   private ws: WebSocket | null = null;
   private config: Required<AgentClientConfig>;
@@ -46,7 +29,7 @@ export class ConduitAgentClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private handlers: Map<string, Set<MessageHandler>> = new Map();
-  private pendingRequests: Map<string, (msg: Record<string, unknown>) => void> = new Map();
+  private pendingRequests: Map<string, (envelope: ConduitEnvelope) => void> = new Map();
 
   constructor(config: AgentClientConfig) {
     this.config = {
@@ -81,77 +64,97 @@ export class ConduitAgentClient {
     }
   }
 
-  /** Send any JSON message to the relay. */
-  send(msg: Record<string, unknown>): void {
+  /** Send an envelope to the relay. */
+  send(envelope: ConduitEnvelope): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    this.ws.send(JSON.stringify(msg));
+    this.ws.send(JSON.stringify(envelope));
   }
 
-  /**
-   * Send a message and await a response matched by tool_use_id or request_id.
-   */
-  request(msg: Record<string, unknown>, timeoutMs = 30000): Promise<Record<string, unknown>> {
-    return new Promise((resolve, reject) => {
-      const id = (msg.tool_use_id as string) ?? (msg.request_id as string) ?? crypto.randomUUID();
-      if (!msg.tool_use_id && !msg.request_id) msg.request_id = id;
+  /** Build and send an envelope. */
+  emit(extension: string, method: string, params?: Record<string, unknown>): string {
+    const id = crypto.randomUUID();
+    this.send({ extension, id, ts: Date.now(), method, params });
+    return id;
+  }
 
+  /** Send a request and await the response envelope matched by id. */
+  request(extension: string, method: string, params?: Record<string, unknown>, timeoutMs = 30000): Promise<ConduitEnvelope> {
+    return new Promise((resolve, reject) => {
+      const id = crypto.randomUUID();
       const timer = setTimeout(() => {
         this.pendingRequests.delete(id);
-        reject(new Error('Request timed out'));
+        reject(new Error(`Request timed out: ${method}`));
       }, timeoutMs);
 
-      this.pendingRequests.set(id, (response) => {
+      this.pendingRequests.set(id, (resp) => {
         clearTimeout(timer);
         this.pendingRequests.delete(id);
-        resolve(response);
+        resolve(resp);
       });
 
-      this.send(msg);
+      this.send({ extension, id, ts: Date.now(), method, params });
     });
   }
 
-  /** Register a handler for a specific inbound message type. */
-  onMessage(type: string, handler: MessageHandler): () => void {
-    if (!this.handlers.has(type)) this.handlers.set(type, new Set());
-    this.handlers.get(type)!.add(handler);
-    return () => this.handlers.get(type)?.delete(handler);
+  /** Convenience: call a tool on an extension. */
+  async toolCall(extension: string, tool: string, args: Record<string, unknown> = {}, tabId?: number): Promise<ConduitEnvelope> {
+    const params: ToolCallParams = { tool, args, tool_use_id: crypto.randomUUID(), tab_id: tabId };
+    return this.request(extension, 'tool_call', params as unknown as Record<string, unknown>);
+  }
+
+  /** Convenience: list tools on an extension. */
+  async listTools(extension: string): Promise<ConduitEnvelope> {
+    return this.request(extension, 'list_tools', undefined, 5000);
+  }
+
+  /** Register a handler for a specific method. */
+  onMethod(method: string, handler: MessageHandler): () => void {
+    if (!this.handlers.has(method)) this.handlers.set(method, new Set());
+    this.handlers.get(method)!.add(handler);
+    return () => this.handlers.get(method)?.delete(handler);
   }
 
   private openSocket(): void {
     try {
       const ws = new WebSocket(this.url);
       this.ws = ws;
-
       ws.addEventListener('open', () => {
         this.reconnectAttempts = 0;
-        this.send({ type: 'agent_connected', name: this.config.name });
+        this.send({
+          extension: '_agent',
+          id: crypto.randomUUID(),
+          ts: Date.now(),
+          method: 'agent_connected',
+          params: { name: this.config.name },
+        });
       });
       ws.addEventListener('message', (e) => this.handleMessage(e.data as string));
       ws.addEventListener('close', () => {
         this.ws = null;
         if (!this.closed && this.config.autoReconnect) this.scheduleReconnect();
       });
-      ws.addEventListener('error', () => { });
+      ws.addEventListener('error', () => {});
     } catch {
       this.scheduleReconnect();
     }
   }
 
   private handleMessage(data: string): void {
-    let msg: Record<string, unknown>;
-    try { msg = JSON.parse(data); } catch { return; }
+    let envelope: ConduitEnvelope;
+    try { envelope = JSON.parse(data); } catch { return; }
 
-    // Pending request match
-    const id = (msg.tool_use_id as string) ?? (msg.request_id as string);
-    if (id && this.pendingRequests.has(id)) {
-      this.pendingRequests.get(id)!(msg);
+    if (envelope.method === 'ping') {
+      this.send({ extension: '_agent', id: envelope.id, ts: Date.now(), method: 'pong' });
       return;
     }
 
-    if (msg.type === 'ping') { this.send({ type: 'pong' }); return; }
+    if (envelope.id && this.pendingRequests.has(envelope.id)) {
+      this.pendingRequests.get(envelope.id)!(envelope);
+      return;
+    }
 
-    const handlers = this.handlers.get(msg.type as string);
-    if (handlers) for (const h of handlers) h(msg);
+    const handlers = this.handlers.get(envelope.method);
+    if (handlers) for (const h of handlers) h(envelope);
   }
 
   private scheduleReconnect(): void {

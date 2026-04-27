@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """
-Claude Conduit - Native Messaging Host + WebSocket Server.
+Conduit — Native Messaging Host + WebSocket Relay.
 
-When launched by Chrome via native messaging, this script:
-  1. Starts a WebSocket server on localhost
-  2. Reads native messaging stdin to stay alive
-  3. Manages a pool of Claude Code agent sessions
-  4. Routes messages between browser extensions and agents
+All messages use the ConduitEnvelope format:
+  {extension, id, ts, method, params?, result?, error?}
+
+Responsibilities:
+  1. WebSocket relay on localhost:8084 — routes envelopes by extension name
+  2. Centralized message logging to ~/.conduit/messages.jsonl
+  3. Skill/command installation from conduit.json manifests
+  4. Agent pool management for Claude Code sessions
+  5. Native messaging to stay alive under Chrome's lifecycle
 
 Can also be run standalone:
-    python conduit.py                    # start on default port
-    python conduit.py --port 8084        # custom port
+    python conduit.py
+    python conduit.py --port 8084
 """
 
 import asyncio
@@ -22,6 +26,7 @@ import platform
 import signal
 import struct
 import sys
+import time
 import threading
 from dataclasses import dataclass, field
 
@@ -33,13 +38,12 @@ DEFAULT_PORT = 8084
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(SCRIPT_DIR)
 
-logger = logging.getLogger("claude-conduit")
+logger = logging.getLogger("conduit")
 
 
 # -- Native Messaging I/O (length-prefixed JSON over stdin/stdout) --
 
 def native_read():
-    """Read one native messaging message from stdin. Returns None on EOF."""
     raw_len = sys.stdin.buffer.read(4)
     if not raw_len or len(raw_len) < 4:
         return None
@@ -51,43 +55,63 @@ def native_read():
 
 
 def native_write(msg: dict):
-    """Write one native messaging message to stdout."""
     data = json.dumps(msg).encode("utf-8")
     sys.stdout.buffer.write(struct.pack("<I", len(data)))
     sys.stdout.buffer.write(data)
     sys.stdout.buffer.flush()
 
 
-def install_claude_skills():
-    """Install browser skill files into ~/.claude/commands/ if not already present."""
+# -- Skill Installation (driven by conduit.json manifests) --
+
+def install_all_skills():
+    """Scan extensions/ for conduit.json manifests and install skills/commands."""
     import shutil
 
+    extensions_dir = os.path.join(PROJECT_DIR, "extensions")
+    if not os.path.isdir(extensions_dir):
+        logger.warning(f"Extensions directory not found: {extensions_dir}")
+        return
+
     commands_dir = os.path.expanduser("~/.claude/commands")
-    skill_source = os.path.join(PROJECT_DIR, "extensions", "webrig", "commands")
-
-    if not os.path.isdir(skill_source):
-        logger.warning(f"Skill source not found: {skill_source}")
-        return False
-
     os.makedirs(commands_dir, exist_ok=True)
 
     installed = []
-    for filename in ("browser-ws-client.py", "browser.md"):
-        src = os.path.join(skill_source, filename)
-        dst = os.path.join(commands_dir, filename)
-        if not os.path.isfile(src):
+    for entry in os.listdir(extensions_dir):
+        manifest_path = os.path.join(extensions_dir, entry, "conduit.json")
+        if not os.path.isfile(manifest_path):
             continue
-        # Always overwrite to keep in sync with repo
-        shutil.copy2(src, dst)
-        installed.append(filename)
+
+        try:
+            with open(manifest_path, "r") as f:
+                manifest = json.load(f)
+        except (json.JSONDecodeError, OSError) as e:
+            logger.warning(f"Failed to read {manifest_path}: {e}")
+            continue
+
+        ext_dir = os.path.join(extensions_dir, entry)
+        ext_name = manifest.get("name", entry)
+
+        # Install skills (markdown files)
+        for dest_name, src_rel in manifest.get("skills", {}).items():
+            src = os.path.join(ext_dir, src_rel)
+            if os.path.isfile(src):
+                shutil.copy2(src, os.path.join(commands_dir, dest_name))
+                installed.append(f"{ext_name}/{dest_name}")
+
+        # Install commands (scripts)
+        for dest_name, src_rel in manifest.get("commands", {}).items():
+            src = os.path.join(ext_dir, src_rel)
+            if os.path.isfile(src):
+                dst = os.path.join(commands_dir, dest_name)
+                shutil.copy2(src, dst)
+                os.chmod(dst, 0o755)
+                installed.append(f"{ext_name}/{dest_name}")
 
     if installed:
-        logger.info(f"Installed skills to {commands_dir}: {installed}")
-    return True
+        logger.info(f"Installed {len(installed)} skill(s): {installed}")
 
 
 def native_messaging_loop(shutdown_event: threading.Event):
-    """Read from Chrome's native messaging stdin in a background thread."""
     try:
         while not shutdown_event.is_set():
             msg = native_read()
@@ -99,18 +123,14 @@ def native_messaging_loop(shutdown_event: threading.Event):
             if msg_type == "ping":
                 native_write({"type": "pong", "status": "running"})
             elif msg_type == "get_status":
-                native_write({
-                    "type": "status",
-                    "ws_port": DEFAULT_PORT,
-                    "status": "running",
-                })
+                native_write({"type": "status", "ws_port": DEFAULT_PORT, "status": "running"})
             elif msg_type == "conduit_connected":
                 logger.info(f"Conduit extension connected: {msg.get('name', 'unknown')}")
-                install_claude_skills()
+                install_all_skills()
                 native_write({"type": "ready", "ws_port": DEFAULT_PORT})
             elif msg_type == "install_skills":
-                success = install_claude_skills()
-                native_write({"type": "skills_installed", "success": success})
+                install_all_skills()
+                native_write({"type": "skills_installed", "success": True})
             else:
                 logger.debug(f"Native message: {msg_type}")
     except Exception as e:
@@ -120,37 +140,68 @@ def native_messaging_loop(shutdown_event: threading.Event):
 
 
 def is_native_messaging() -> bool:
-    """Detect if launched by Chrome (stdin is a pipe, not a terminal)."""
     return not sys.stdin.isatty()
+
+
+# -- Message Logger --
+
+class MessageLogger:
+    """Writes every envelope to ~/.conduit/messages.jsonl for debugging."""
+
+    def __init__(self, log_dir: str):
+        self.log_path = os.path.join(log_dir, "messages.jsonl")
+        self._file = None
+
+    def open(self):
+        os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
+        self._file = open(self.log_path, "a")
+
+    def close(self):
+        if self._file:
+            self._file.close()
+            self._file = None
+
+    def log(self, direction: str, envelope: dict, from_id: str = ""):
+        if not self._file:
+            return
+        entry = {
+            "ts": int(time.time() * 1000),
+            "dir": direction,
+            "ext": envelope.get("extension", "?"),
+            "method": envelope.get("method", "?"),
+            "id": envelope.get("id", ""),
+            "from": from_id,
+        }
+        # Include error if present
+        if "error" in envelope:
+            entry["error"] = envelope["error"]
+        try:
+            self._file.write(json.dumps(entry) + "\n")
+            self._file.flush()
+        except Exception:
+            pass
 
 
 # -- Agent Pool --
 
 @dataclass
 class AgentSession:
-    """Represents a Claude Code PTY session."""
     id: str
     process: asyncio.subprocess.Process | None = None
     busy: bool = False
-    assigned_to: str | None = None  # WebSocket client id
+    assigned_to: str | None = None
     created_at: float = 0.0
 
 
 class AgentPool:
-    """Manages a pool of Claude Code agent processes."""
-
     def __init__(self, pool_size: int = 3, storage_root: str | None = None):
         self.pool_size = pool_size
-        self.storage_root = storage_root or self._default_storage_root()
+        self.storage_root = storage_root or os.path.join(get_app_dir(), "chats")
         self.agents: dict[str, AgentSession] = {}
         self.warmed = False
         self._lock = asyncio.Lock()
 
-    def _default_storage_root(self) -> str:
-        return os.path.join(get_app_dir(), "chats")
-
     async def warm(self):
-        """Pre-warm the agent pool by spawning idle Claude Code sessions."""
         if self.warmed:
             return
         async with self._lock:
@@ -158,45 +209,30 @@ class AgentPool:
                 return
             logger.info(f"Warming agent pool (size={self.pool_size})")
             for i in range(self.pool_size):
-                agent_id = f"agent-{i}"
-                self.agents[agent_id] = AgentSession(
-                    id=agent_id,
-                    created_at=asyncio.get_event_loop().time(),
-                )
+                aid = f"agent-{i}"
+                self.agents[aid] = AgentSession(id=aid, created_at=asyncio.get_event_loop().time())
             self.warmed = True
-            logger.info(f"Agent pool warmed: {list(self.agents.keys())}")
 
     async def acquire(self, client_id: str) -> AgentSession | None:
-        """Acquire an available agent from the pool."""
         async with self._lock:
             for agent in self.agents.values():
                 if not agent.busy:
                     agent.busy = True
                     agent.assigned_to = client_id
-                    logger.info(f"Agent {agent.id} acquired by {client_id}")
                     return agent
-        logger.warning(f"No available agents for {client_id}")
         return None
 
     async def release(self, agent_id: str):
-        """Release an agent back to the pool."""
         async with self._lock:
             agent = self.agents.get(agent_id)
             if agent:
                 agent.busy = False
                 agent.assigned_to = None
-                logger.info(f"Agent {agent.id} released")
 
-    async def execute_query(
-        self, agent: AgentSession, query: str, context: str,
-        chat_id: str, on_output: callable = None,
-    ) -> str:
-        """Execute a query on an agent with the given context."""
-        # Ensure storage directory exists
+    async def execute_query(self, agent: AgentSession, query: str, context: str, chat_id: str) -> str:
         chat_dir = os.path.join(self.storage_root, chat_id)
         os.makedirs(chat_dir, exist_ok=True)
 
-        # Build the prompt with context
         prompt = f"""You are analyzing a conversation from Claude.ai. Here is the chat context:
 
 <chat_context>
@@ -207,44 +243,27 @@ User's question about this conversation:
 {query}"""
 
         try:
-            # Run claude CLI with the prompt
             process = await asyncio.create_subprocess_exec(
                 "claude", "--print", "--dangerously-skip-permissions",
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
             agent.process = process
-
             stdout, stderr = await process.communicate(input=prompt.encode("utf-8"))
             response = stdout.decode("utf-8").strip()
-
             if process.returncode != 0 and not response:
-                error_msg = stderr.decode("utf-8").strip()
-                response = f"Error: {error_msg}" if error_msg else "Agent returned an error"
-
-            # Save the exchange
+                response = f"Error: {stderr.decode('utf-8').strip()}" if stderr else "Agent returned an error"
             self._save_exchange(chat_dir, query, context, response)
-
             return response
         except FileNotFoundError:
             return "Error: 'claude' CLI not found. Please install Claude Code."
         except Exception as e:
-            logger.error(f"Agent execution error: {e}")
             return f"Error: {e}"
         finally:
             agent.process = None
 
     def _save_exchange(self, chat_dir: str, query: str, context: str, response: str):
-        """Append an exchange to the chat history file."""
         history_file = os.path.join(chat_dir, "history.jsonl")
-        import time
-        entry = {
-            "timestamp": time.time(),
-            "query": query,
-            "context_length": len(context),
-            "response": response,
-        }
+        entry = {"timestamp": time.time(), "query": query, "context_length": len(context), "response": response}
         try:
             with open(history_file, "a") as f:
                 f.write(json.dumps(entry) + "\n")
@@ -253,39 +272,37 @@ User's question about this conversation:
 
     def get_status(self) -> dict:
         return {
-            "pool_size": self.pool_size,
-            "warmed": self.warmed,
-            "storage_root": self.storage_root,
-            "agents": [
-                {
-                    "id": a.id,
-                    "busy": a.busy,
-                    "assigned_to": a.assigned_to,
-                }
-                for a in self.agents.values()
-            ],
+            "pool_size": self.pool_size, "warmed": self.warmed, "storage_root": self.storage_root,
+            "agents": [{"id": a.id, "busy": a.busy, "assigned_to": a.assigned_to} for a in self.agents.values()],
         }
 
 
-# -- WebSocket Server --
+# -- WebSocket Relay --
 
 @dataclass
 class ClientConnection:
     ws: object
     client_id: str
-    extension_id: str = ""
+    name: str = ""          # extension or agent name
+    is_extension: bool = False
     agent_id: str | None = None
 
 
 class ConduitServer:
-    def __init__(self, host: str, port: int, agent_pool: AgentPool):
+    def __init__(self, host: str, port: int, agent_pool: AgentPool, msg_logger: MessageLogger):
         self.host = host
         self.port = port
         self.agent_pool = agent_pool
+        self.msg_logger = msg_logger
         self.clients: dict[str, ClientConnection] = {}
+        # extension name → client_id mapping for routing
+        self.extensions: dict[str, str] = {}
+        # agent client_ids for broadcasting
+        self.agents: set[str] = set()
+        # pending tool calls: envelope id → agent client_id
+        self.pending_requests: dict[str, str] = {}
 
     async def handler(self, websocket):
-        # Verify the connection originates from localhost
         remote = websocket.remote_address
         if remote and remote[0] not in ("127.0.0.1", "::1", "localhost"):
             logger.warning(f"Rejected non-localhost connection from {remote[0]}")
@@ -294,96 +311,136 @@ class ConduitServer:
 
         client_id = str(id(websocket))
         self.clients[client_id] = ClientConnection(ws=websocket, client_id=client_id)
-        logger.info(f"Client connected: {client_id} from {remote}")
+        logger.info(f"Client connected: {client_id}")
 
         try:
             async for raw_message in websocket:
                 try:
-                    msg = json.loads(raw_message)
+                    envelope = json.loads(raw_message)
                 except json.JSONDecodeError:
                     continue
-                await self.handle_message(client_id, msg)
+                await self.route_envelope(client_id, envelope)
         except websockets.exceptions.ConnectionClosed:
             pass
         finally:
             await self.cleanup(client_id)
 
-    async def handle_message(self, client_id: str, msg: dict):
-        msg_type = msg.get("type")
-        request_id = msg.get("request_id")
+    async def route_envelope(self, client_id: str, envelope: dict):
+        method = envelope.get("method", "")
+        extension = envelope.get("extension", "")
+        env_id = envelope.get("id", "")
 
-        if msg_type == "warm_pool":
-            await self.agent_pool.warm()
-            await self._respond(client_id, request_id, {
-                "type": "pool_warmed",
-                "status": self.agent_pool.get_status(),
-            })
+        # Log every message
+        self.msg_logger.log("in", envelope, from_id=client_id)
 
-        elif msg_type == "query":
-            query = msg.get("query", "")
-            context = msg.get("context", "")
-            chat_id = msg.get("chat_id", "unknown")
+        # -- Registration --
+        if method == "extension_connected":
+            name = envelope.get("params", {}).get("name", "")
+            client = self.clients.get(client_id)
+            if client and name:
+                client.name = name
+                client.is_extension = True
+                self.extensions[name] = client_id
+                logger.info(f"Extension registered: {name} (client={client_id})")
+            return
 
-            agent = await self.agent_pool.acquire(client_id)
-            if not agent:
-                await self._respond(client_id, request_id, {
-                    "type": "error",
-                    "message": "No agents available, try again later",
-                })
-                return
-
+        if method == "agent_connected":
+            name = envelope.get("params", {}).get("name", "")
             client = self.clients.get(client_id)
             if client:
-                client.agent_id = agent.id
+                client.name = name or f"agent-{client_id[:8]}"
+            self.agents.add(client_id)
+            logger.info(f"Agent registered: {client.name if client else client_id}")
+            return
 
+        # -- Ping/pong (handled at relay level) --
+        if method == "ping":
+            pong = {"extension": extension, "id": env_id, "ts": int(time.time() * 1000), "method": "pong"}
+            await self._send_to(client_id, pong)
+            return
+
+        if method == "pong":
+            return  # Just consume
+
+        # -- Response routing (has result or error → route back to requester) --
+        if "result" in envelope or "error" in envelope:
+            requester_id = self.pending_requests.pop(env_id, None)
+            if requester_id:
+                self.msg_logger.log("out", envelope, from_id=client_id)
+                await self._send_to(requester_id, envelope)
+            return
+
+        # -- Request routing --
+        # If sender is an agent → route to named extension
+        if client_id in self.agents:
+            target_client_id = self.extensions.get(extension)
+            if target_client_id:
+                self.pending_requests[env_id] = client_id
+                self.msg_logger.log("fwd", envelope, from_id=client_id)
+                await self._send_to(target_client_id, envelope)
+            else:
+                # Extension not connected — try handling internally (agent pool)
+                await self._handle_internal(client_id, envelope)
+            return
+
+        # If sender is an extension → handle as outbound request to agent pool
+        if client_id in [cid for cid in self.extensions.values()]:
+            await self._handle_internal(client_id, envelope)
+            return
+
+        # Unknown sender — try internal handling
+        await self._handle_internal(client_id, envelope)
+
+    async def _handle_internal(self, client_id: str, envelope: dict):
+        """Handle methods that conduit processes itself (agent pool, status)."""
+        method = envelope.get("method", "")
+        params = envelope.get("params", {}) or {}
+        env_id = envelope.get("id", "")
+        extension = envelope.get("extension", "")
+
+        if method == "warm_pool":
+            await self.agent_pool.warm()
+            await self._respond(client_id, extension, env_id, method,
+                                result={"status": self.agent_pool.get_status()})
+
+        elif method == "query":
+            query = params.get("query", "")
+            context = params.get("context", "")
+            chat_id = params.get("chat_id", "unknown")
+            agent = await self.agent_pool.acquire(client_id)
+            if not agent:
+                await self._respond(client_id, extension, env_id, method,
+                                    error={"code": 503, "message": "No agents available"})
+                return
             try:
-                response = await self.agent_pool.execute_query(
-                    agent, query, context, chat_id,
-                )
-                await self._respond(client_id, request_id, {
-                    "type": "query_response",
-                    "response": response,
-                    "agent_id": agent.id,
-                    "chat_id": chat_id,
-                })
+                response = await self.agent_pool.execute_query(agent, query, context, chat_id)
+                await self._respond(client_id, extension, env_id, method,
+                                    result={"response": response, "agent_id": agent.id, "chat_id": chat_id})
             finally:
                 await self.agent_pool.release(agent.id)
-                if client:
-                    client.agent_id = None
 
-        elif msg_type == "get_status":
-            await self._respond(client_id, request_id, {
-                "type": "status",
-                "pool": self.agent_pool.get_status(),
-                "clients": len(self.clients),
-            })
+        elif method == "get_status":
+            await self._respond(client_id, extension, env_id, method,
+                                result={"pool": self.agent_pool.get_status(), "clients": len(self.clients)})
 
-        elif msg_type == "set_storage_root":
-            path = msg.get("path", "")
+        elif method == "set_storage_root":
+            path = params.get("path", "")
             if path and os.path.isabs(path):
                 self.agent_pool.storage_root = path
                 os.makedirs(path, exist_ok=True)
-                await self._respond(client_id, request_id, {
-                    "type": "storage_root_set",
-                    "path": path,
-                })
+                await self._respond(client_id, extension, env_id, method, result={"path": path})
             else:
-                await self._respond(client_id, request_id, {
-                    "type": "error",
-                    "message": "Invalid path: must be absolute",
-                })
+                await self._respond(client_id, extension, env_id, method,
+                                    error={"code": 400, "message": "Invalid path: must be absolute"})
 
-        elif msg_type == "get_chat_history":
-            chat_id = msg.get("chat_id", "")
-            history = self._load_chat_history(chat_id)
-            await self._respond(client_id, request_id, {
-                "type": "chat_history",
-                "chat_id": chat_id,
-                "entries": history,
-            })
+        elif method == "get_chat_history":
+            chat_id = params.get("chat_id", "")
+            entries = self._load_chat_history(chat_id)
+            await self._respond(client_id, extension, env_id, method,
+                                result={"chat_id": chat_id, "entries": entries})
 
         else:
-            logger.warning(f"Unknown message type: {msg_type}")
+            logger.debug(f"Unhandled method: {method} from {client_id}")
 
     def _load_chat_history(self, chat_id: str) -> list[dict]:
         history_file = os.path.join(self.agent_pool.storage_root, chat_id, "history.jsonl")
@@ -396,29 +453,51 @@ class ConduitServer:
                         entries.append(json.loads(line))
         except FileNotFoundError:
             pass
-        except Exception as e:
-            logger.error(f"Failed to load history: {e}")
         return entries
 
-    async def _respond(self, client_id: str, request_id: str | None, msg: dict):
+    async def _respond(self, client_id: str, extension: str, env_id: str, method: str,
+                       result=None, error=None):
+        envelope = {
+            "extension": extension,
+            "id": env_id,
+            "ts": int(time.time() * 1000),
+            "method": method,
+        }
+        if result is not None:
+            envelope["result"] = result
+        if error is not None:
+            envelope["error"] = error
+        self.msg_logger.log("out", envelope, from_id="conduit")
+        await self._send_to(client_id, envelope)
+
+    async def _send_to(self, client_id: str, envelope: dict):
         client = self.clients.get(client_id)
         if not client:
             return
-        if request_id:
-            msg["request_id"] = request_id
         try:
-            await client.ws.send(json.dumps(msg))
+            await client.ws.send(json.dumps(envelope))
         except Exception:
             pass
 
     async def cleanup(self, client_id: str):
         client = self.clients.pop(client_id, None)
-        if client and client.agent_id:
+        if not client:
+            return
+        if client.agent_id:
             await self.agent_pool.release(client.agent_id)
-        logger.info(f"Client disconnected: {client_id}")
+        # Remove from extensions/agents registries
+        self.agents.discard(client_id)
+        stale_exts = [name for name, cid in self.extensions.items() if cid == client_id]
+        for name in stale_exts:
+            del self.extensions[name]
+            logger.info(f"Extension unregistered: {name}")
+        # Clean up pending requests from this client
+        stale_reqs = [eid for eid, cid in self.pending_requests.items() if cid == client_id]
+        for eid in stale_reqs:
+            del self.pending_requests[eid]
+        logger.info(f"Client disconnected: {client_id} ({client.name or 'unnamed'})")
 
-    async def run(self, shutdown_event: threading.Event | None = None,
-                  port_callback: callable = None):
+    async def run(self, shutdown_event: threading.Event | None = None, port_callback: callable = None):
         actual_port = self.port
         server = None
         for attempt_port in [self.port, 0]:
@@ -466,7 +545,7 @@ def get_app_dir() -> str:
 # -- Entry point --
 
 def main():
-    parser = argparse.ArgumentParser(description="Claude Conduit Host")
+    parser = argparse.ArgumentParser(description="Conduit — WebSocket Relay + Agent Pool")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--host", default=HOST)
     parser.add_argument("--pool-size", type=int, default=3)
@@ -481,32 +560,21 @@ def main():
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
-        handlers=[
-            logging.StreamHandler(sys.stderr),
-            logging.FileHandler(log_file),
-        ],
+        handlers=[logging.StreamHandler(sys.stderr), logging.FileHandler(log_file)],
     )
 
     native_mode = is_native_messaging()
-    if native_mode:
-        logger.info("Launched via Chrome native messaging")
-    else:
-        logger.info("Running in standalone mode")
+    logger.info("Launched via Chrome native messaging" if native_mode else "Running in standalone mode")
 
-    agent_pool = AgentPool(
-        pool_size=args.pool_size,
-        storage_root=args.storage_root,
-    )
+    msg_logger = MessageLogger(log_dir)
+    msg_logger.open()
 
-    server = ConduitServer(args.host, args.port, agent_pool)
+    agent_pool = AgentPool(pool_size=args.pool_size, storage_root=args.storage_root)
+    server = ConduitServer(args.host, args.port, agent_pool, msg_logger)
     shutdown_event = threading.Event()
 
     if native_mode:
-        nm_thread = threading.Thread(
-            target=native_messaging_loop,
-            args=(shutdown_event,),
-            daemon=True,
-        )
+        nm_thread = threading.Thread(target=native_messaging_loop, args=(shutdown_event,), daemon=True)
         nm_thread.start()
 
     port_file = os.path.join(log_dir, "port")
@@ -544,6 +612,7 @@ def main():
     except Exception as e:
         logger.error(f"Server crashed: {type(e).__name__}: {e}")
     finally:
+        msg_logger.close()
         loop.close()
         logger.info("Server stopped")
 

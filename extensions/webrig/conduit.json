@@ -1,0 +1,9 @@
+{
+  "name": "webrig",
+  "skills": {
+    "browser.md": "commands/browser.md"
+  },
+  "commands": {
+    "browser-ws-client.py": "commands/browser-ws-client.py"
+  }
+}

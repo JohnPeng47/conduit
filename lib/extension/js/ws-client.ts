@@ -1,59 +1,37 @@
 /**
  * Conduit Extension Client (for Chrome extension service workers)
  *
- * Connects to the conduit relay and handles:
- *   - Registration (sends extension identity + capabilities on connect)
- *   - Heartbeat (auto-responds to ping)
- *   - Tool list auto-response (if tools are registered)
- *   - Reconnection with exponential backoff
- *
- * Extension-specific message handling is done by the extension itself
- * via onMessage(). The client doesn't know or care about extension-specific
- * message formats — it just dispatches JSON by `type` field.
+ * All messages use ConduitEnvelope format. The client auto-wraps
+ * outbound messages and auto-unwraps inbound envelopes.
  *
  * Usage:
  *   const client = new ConduitExtensionClient({
  *     name: 'my-extension',
- *     capabilities: ['tool_call', 'my_custom_msg'],
- *     tools: [...],  // optional: Anthropic tool schemas
  *   });
  *
- *   // Handle any inbound message type
- *   client.onMessage('tool_call', async (msg) => { ... });
- *   client.onMessage('my_custom_msg', async (msg) => { ... });
- *
- *   // Send any outbound message (bridge forwards without parsing)
- *   client.send({ type: 'my_custom_response', data: '...' });
- *
- *   // Send + await response matched by request_id
- *   const resp = await client.request({ type: 'get_something', ... });
+ *   client.onMethod('tool_call', async (envelope) => {
+ *     const result = await handleTool(envelope.params);
+ *     client.respond(envelope, result);
+ *   });
  *
  *   client.connect();
  */
 
-import {
-  DEFAULT_WS_PORT,
-  type ExtensionConnectedMessage,
-  type ToolSchema,
-} from '../../client/js/types';
+import { type ConduitEnvelope, DEFAULT_WS_PORT } from '../../types';
 
-export { DEFAULT_WS_PORT } from '../../client/js/types';
-export type { ToolSchema, ToolCallMessage, ToolResultMessage, ErrorMessage } from '../../client/js/types';
+export { DEFAULT_WS_PORT } from '../../types';
+export type { ConduitEnvelope } from '../../types';
 
 export interface ExtensionClientConfig {
-  /** Unique extension name for routing */
+  /** Extension name — used in envelope routing */
   name: string;
-  /** Inbound message types this extension handles (declared to host for capability routing) */
-  capabilities: string[];
-  /** Tools this extension provides — host routes matching tool_call messages here */
-  tools?: ToolSchema[];
   /** WS port (default: 8084) */
   port?: number;
   /** Max reconnect attempts (default: 30) */
   maxReconnectAttempts?: number;
 }
 
-export type MessageHandler<T = Record<string, unknown>> = (msg: T) => void | Promise<void>;
+export type MethodHandler = (envelope: ConduitEnvelope) => void | Promise<void>;
 
 const BASE_DELAY_MS = 1000;
 const MAX_DELAY_MS = 15_000;
@@ -66,20 +44,22 @@ export class ConduitExtensionClient {
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
-  private handlers: Map<string, Set<MessageHandler>> = new Map();
+  private handlers: Map<string, Set<MethodHandler>> = new Map();
   private pendingRequests: Map<string, {
-    resolve: (msg: Record<string, unknown>) => void;
+    resolve: (envelope: ConduitEnvelope) => void;
     timer: ReturnType<typeof setTimeout>;
   }> = new Map();
 
   constructor(config: ExtensionClientConfig) {
     this.config = {
       name: config.name,
-      capabilities: config.capabilities,
-      tools: config.tools ?? [],
       port: config.port ?? DEFAULT_WS_PORT,
       maxReconnectAttempts: config.maxReconnectAttempts ?? 30,
     };
+  }
+
+  get name(): string {
+    return this.config.name;
   }
 
   get url(): string {
@@ -106,40 +86,67 @@ export class ConduitExtensionClient {
     }
   }
 
-  /** Send any JSON message. Bridge forwards without parsing. */
-  send(msg: Record<string, unknown>): void {
+  /** Send a raw envelope. */
+  send(envelope: ConduitEnvelope): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       console.warn(`${LOG} Cannot send - not connected`);
       return;
     }
     try {
-      this.ws.send(JSON.stringify(msg));
+      this.ws.send(JSON.stringify(envelope));
     } catch (err) {
       console.error(`${LOG} Send failed:`, err);
     }
   }
 
-  /** Send a message and await a response matched by request_id. */
-  request(msg: Record<string, unknown>, timeoutMs = 30000): Promise<Record<string, unknown>> {
-    return new Promise((resolve, reject) => {
-      const requestId = (msg.request_id as string) || crypto.randomUUID();
-      msg.request_id = requestId;
+  /** Build and send an outbound envelope. Returns the message id. */
+  emit(method: string, params?: Record<string, unknown>): string {
+    const id = crypto.randomUUID();
+    this.send({ extension: this.config.name, id, ts: Date.now(), method, params });
+    return id;
+  }
 
-      const timer = setTimeout(() => {
-        this.pendingRequests.delete(requestId);
-        reject(new Error(`Request timed out: ${msg.type}`));
-      }, timeoutMs);
-
-      this.pendingRequests.set(requestId, { resolve, timer });
-      this.send(msg);
+  /** Respond to an inbound envelope (keeps same id for correlation). */
+  respond(inbound: ConduitEnvelope, result: unknown): void {
+    this.send({
+      extension: this.config.name,
+      id: inbound.id,
+      ts: Date.now(),
+      method: inbound.method,
+      result,
     });
   }
 
-  /** Register a handler for a specific inbound message type. */
-  onMessage<T = Record<string, unknown>>(type: string, handler: MessageHandler<T>): () => void {
-    if (!this.handlers.has(type)) this.handlers.set(type, new Set());
-    this.handlers.get(type)!.add(handler as MessageHandler);
-    return () => this.handlers.get(type)?.delete(handler as MessageHandler);
+  /** Respond to an inbound envelope with an error. */
+  respondError(inbound: ConduitEnvelope, code: number, message: string): void {
+    this.send({
+      extension: this.config.name,
+      id: inbound.id,
+      ts: Date.now(),
+      method: inbound.method,
+      error: { code, message },
+    });
+  }
+
+  /** Send a request and await response matched by id. */
+  request(method: string, params?: Record<string, unknown>, timeoutMs = 30000): Promise<ConduitEnvelope> {
+    return new Promise((resolve, reject) => {
+      const id = crypto.randomUUID();
+      const timer = setTimeout(() => {
+        this.pendingRequests.delete(id);
+        reject(new Error(`Request timed out: ${method}`));
+      }, timeoutMs);
+
+      this.pendingRequests.set(id, { resolve, timer });
+      this.send({ extension: this.config.name, id, ts: Date.now(), method, params });
+    });
+  }
+
+  /** Register a handler for a specific inbound method. */
+  onMethod(method: string, handler: MethodHandler): () => void {
+    if (!this.handlers.has(method)) this.handlers.set(method, new Set());
+    this.handlers.get(method)!.add(handler);
+    return () => this.handlers.get(method)?.delete(handler);
   }
 
   // -- Private --
@@ -152,7 +159,14 @@ export class ConduitExtensionClient {
       ws.addEventListener('open', () => {
         console.log(`${LOG} Connected to ${this.url}`);
         this.reconnectAttempts = 0;
-        this.sendRegistration();
+        // Register with conduit
+        this.send({
+          extension: this.config.name,
+          id: crypto.randomUUID(),
+          ts: Date.now(),
+          method: 'extension_connected',
+          params: { name: this.config.name },
+        });
       });
 
       ws.addEventListener('message', (event) => {
@@ -172,52 +186,31 @@ export class ConduitExtensionClient {
     }
   }
 
-  private sendRegistration(): void {
-    const msg: ExtensionConnectedMessage = {
-      type: 'extension_connected',
-      name: this.config.name,
-      capabilities: this.config.capabilities,
-      tools: this.config.tools.map((t) => t.name),
-      tool_schemas: this.config.tools,
-    };
-    this.send(msg as unknown as Record<string, unknown>);
-  }
-
   private handleRawMessage(data: string): void {
-    let msg: Record<string, unknown>;
-    try { msg = JSON.parse(data); } catch { return; }
-
-    const type = msg.type as string;
+    let envelope: ConduitEnvelope;
+    try { envelope = JSON.parse(data); } catch { return; }
 
     // Auto: ping → pong
-    if (type === 'ping') { this.send({ type: 'pong' }); return; }
-
-    // Auto: list_tools → respond with registered tools
-    if (type === 'list_tools' && this.config.tools.length > 0) {
-      this.send({
-        type: 'tool_list',
-        tools: this.config.tools.map((t) => t.name),
-        tool_schemas: this.config.tools,
-      });
+    if (envelope.method === 'ping') {
+      this.send({ extension: this.config.name, id: envelope.id, ts: Date.now(), method: 'pong' });
       return;
     }
 
-    // Check pending request match
-    const requestId = msg.request_id as string | undefined;
-    if (requestId && this.pendingRequests.has(requestId)) {
-      const pending = this.pendingRequests.get(requestId)!;
+    // Pending request match by id
+    if (envelope.id && this.pendingRequests.has(envelope.id)) {
+      const pending = this.pendingRequests.get(envelope.id)!;
       clearTimeout(pending.timer);
-      this.pendingRequests.delete(requestId);
-      pending.resolve(msg);
+      this.pendingRequests.delete(envelope.id);
+      pending.resolve(envelope);
       return;
     }
 
-    // Dispatch to registered handlers
-    const handlers = this.handlers.get(type);
+    // Dispatch to method handlers
+    const handlers = this.handlers.get(envelope.method);
     if (handlers) {
       for (const handler of handlers) {
         try {
-          const result = handler(msg);
+          const result = handler(envelope);
           if (result instanceof Promise) {
             result.catch((err) => console.error(`${LOG} Handler error:`, err));
           }
