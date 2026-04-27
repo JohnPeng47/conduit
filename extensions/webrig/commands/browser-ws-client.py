@@ -23,7 +23,9 @@ import uuid
 from datetime import datetime, timezone
 
 
-DEFAULT_PORT = 8084
+# Must match lib/types.ts CONDUIT_PORT_LIST
+CONDUIT_PORT_LIST = [19840, 19851, 19862, 19873, 19884, 19895, 19906, 19917, 19928, 19939]
+DEFAULT_PORT = CONDUIT_PORT_LIST[0]
 
 
 def get_ws_host():

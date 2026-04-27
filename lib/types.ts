@@ -45,7 +45,26 @@ export interface ConduitManifest {
 /** Conduit handles ping/pong at the relay level, not forwarded to extensions */
 export const CONDUIT_BUILT_IN_METHODS = ['ping', 'pong'] as const;
 
-// -- Constants --
+// -- Port List --
 
-export const DEFAULT_WS_PORT = 8084;
+/**
+ * Well-known ports that conduit.py and clients iterate through.
+ * conduit.py tries each in order until one binds successfully.
+ * Clients try each in order until one connects.
+ * Spread across different ranges to minimize collision with other services.
+ */
+export const CONDUIT_PORT_LIST = [
+  19840,  // primary
+  19851,
+  19862,
+  19873,
+  19884,
+  19895,
+  19906,
+  19917,
+  19928,
+  19939,
+] as const;
+
+export const DEFAULT_WS_PORT = CONDUIT_PORT_LIST[0];
 export const DEFAULT_WS_URL = `ws://localhost:${DEFAULT_WS_PORT}`;

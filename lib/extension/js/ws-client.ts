@@ -17,17 +17,15 @@
  *   client.connect();
  */
 
-import { type ConduitEnvelope, DEFAULT_WS_PORT } from '../../types';
+import { type ConduitEnvelope, DEFAULT_WS_PORT, CONDUIT_PORT_LIST } from '../../types';
 
-export { DEFAULT_WS_PORT } from '../../types';
+export { DEFAULT_WS_PORT, CONDUIT_PORT_LIST } from '../../types';
 export type { ConduitEnvelope } from '../../types';
 
 export interface ExtensionClientConfig {
   /** Extension name — used in envelope routing */
   name: string;
-  /** WS port (default: 8084) */
-  port?: number;
-  /** Max reconnect attempts (default: 30) */
+  /** Max reconnect attempts per full port scan (default: 30) */
   maxReconnectAttempts?: number;
 }
 
@@ -40,10 +38,12 @@ const LOG = '[ConduitExtClient]';
 
 export class ConduitExtensionClient {
   private ws: WebSocket | null = null;
-  private config: Required<ExtensionClientConfig>;
+  private config: { name: string; maxReconnectAttempts: number };
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
+  private connectedPort: number | null = null;
+  private portIndex = 0;
   private handlers: Map<string, Set<MethodHandler>> = new Map();
   private pendingRequests: Map<string, {
     resolve: (envelope: ConduitEnvelope) => void;
@@ -53,7 +53,6 @@ export class ConduitExtensionClient {
   constructor(config: ExtensionClientConfig) {
     this.config = {
       name: config.name,
-      port: config.port ?? DEFAULT_WS_PORT,
       maxReconnectAttempts: config.maxReconnectAttempts ?? 30,
     };
   }
@@ -63,7 +62,8 @@ export class ConduitExtensionClient {
   }
 
   get url(): string {
-    return `ws://localhost:${this.config.port}`;
+    const port = this.connectedPort ?? CONDUIT_PORT_LIST[this.portIndex] ?? DEFAULT_WS_PORT;
+    return `ws://localhost:${port}`;
   }
 
   get isConnected(): boolean {
@@ -152,13 +152,18 @@ export class ConduitExtensionClient {
   // -- Private --
 
   private openSocket(): void {
+    const port = CONDUIT_PORT_LIST[this.portIndex] ?? DEFAULT_WS_PORT;
+    const url = `ws://localhost:${port}`;
+
     try {
-      const ws = new WebSocket(this.url);
+      const ws = new WebSocket(url);
       this.ws = ws;
 
       ws.addEventListener('open', () => {
-        console.log(`${LOG} Connected to ${this.url}`);
+        console.log(`${LOG} Connected to ${url}`);
+        this.connectedPort = port;
         this.reconnectAttempts = 0;
+        this.portIndex = 0; // reset for next reconnect cycle
         // Register with conduit
         this.send({
           extension: this.config.name,
@@ -176,12 +181,28 @@ export class ConduitExtensionClient {
       ws.addEventListener('close', (event) => {
         console.log(`${LOG} Disconnected (code=${event.code})`);
         this.ws = null;
+        this.connectedPort = null;
         if (!this.closed) this.scheduleReconnect();
       });
 
-      ws.addEventListener('error', () => {});
+      ws.addEventListener('error', () => {
+        // Connection failed — try next port immediately
+        this.ws = null;
+        if (!this.closed) {
+          this.portIndex++;
+          if (this.portIndex < CONDUIT_PORT_LIST.length) {
+            // Try next port without delay
+            this.openSocket();
+          } else {
+            // Exhausted all ports, schedule retry of full scan
+            this.portIndex = 0;
+            this.scheduleReconnect();
+          }
+        }
+      });
     } catch (err) {
       console.error(`${LOG} WebSocket creation failed:`, err);
+      this.portIndex = 0;
       this.scheduleReconnect();
     }
   }

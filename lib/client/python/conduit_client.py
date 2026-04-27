@@ -32,7 +32,9 @@ except ImportError:
     raise ImportError("Install websockets: pip install websockets")
 
 DEFAULT_HOST = "localhost"
-DEFAULT_PORT = 8084
+# Must match lib/types.ts CONDUIT_PORT_LIST
+CONDUIT_PORT_LIST = [19840, 19851, 19862, 19873, 19884, 19895, 19906, 19917, 19928, 19939]
+DEFAULT_PORT = CONDUIT_PORT_LIST[0]
 
 
 def _envelope(extension: str, method: str, params: dict | None = None,
@@ -77,11 +79,23 @@ class ConduitClient:
         return self._ws is not None and self._ws.open
 
     async def connect(self):
-        """Connect and identify as an agent."""
+        """Connect and identify as an agent. Tries all ports in CONDUIT_PORT_LIST."""
         self._closed = False
-        self._ws = await websockets.connect(self.url)
-        await self._send(_envelope("_agent", "agent_connected", {"name": self.name}))
-        self._receive_task = asyncio.create_task(self._receive_loop())
+        last_error = None
+        for port in CONDUIT_PORT_LIST:
+            url = f"ws://{self.host}:{port}"
+            try:
+                self._ws = await websockets.connect(url, open_timeout=2)
+                self.port = port
+                await self._send(_envelope("_agent", "agent_connected", {"name": self.name}))
+                self._receive_task = asyncio.create_task(self._receive_loop())
+                return
+            except (ConnectionRefusedError, OSError, asyncio.TimeoutError) as e:
+                last_error = e
+                continue
+        raise ConnectionRefusedError(
+            f"Cannot connect to conduit on any port: {CONDUIT_PORT_LIST}. Last error: {last_error}"
+        )
 
     async def close(self):
         self._closed = True

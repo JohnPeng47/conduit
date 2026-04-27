@@ -5,7 +5,7 @@
  * All messages are wrapped in ConduitEnvelope with extension routing.
  */
 
-import { type ConduitEnvelope, DEFAULT_WS_PORT } from '../../types';
+import { type ConduitEnvelope, DEFAULT_WS_PORT, CONDUIT_PORT_LIST } from '../../types';
 import type { ToolCallParams } from './types';
 
 export interface AgentClientConfig {

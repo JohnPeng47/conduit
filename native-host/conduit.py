@@ -33,7 +33,10 @@ from dataclasses import dataclass, field
 import websockets
 
 HOST = "127.0.0.1"
-DEFAULT_PORT = 8084
+
+# Must match lib/types.ts CONDUIT_PORT_LIST
+CONDUIT_PORT_LIST = [19840, 19851, 19862, 19873, 19884, 19895, 19906, 19917, 19928, 19939]
+DEFAULT_PORT = CONDUIT_PORT_LIST[0]
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(SCRIPT_DIR)
@@ -529,16 +532,17 @@ class ConduitServer:
     async def run(self, shutdown_event: threading.Event | None = None, port_callback: callable = None):
         actual_port = self.port
         server = None
-        for attempt_port in [self.port, 0]:
+        for attempt_port in CONDUIT_PORT_LIST:
             try:
                 server = await websockets.serve(self.handler, self.host, attempt_port)
                 actual_port = server.sockets[0].getsockname()[1]
                 break
             except OSError as e:
-                if attempt_port != 0:
-                    logger.warning(f"Port {attempt_port} unavailable ({e}), trying OS-assigned")
-                    continue
-                raise
+                logger.warning(f"Port {attempt_port} unavailable ({e}), trying next")
+                continue
+
+        if not server:
+            raise RuntimeError(f"All conduit ports unavailable: {CONDUIT_PORT_LIST}")
 
         self.port = actual_port
         logger.info(f"Listening on ws://{self.host}:{actual_port}")
