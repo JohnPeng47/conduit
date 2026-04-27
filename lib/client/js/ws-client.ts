@@ -131,7 +131,7 @@ export class BridgeAgentClient {
         this.ws = null;
         if (!this.closed && this.config.autoReconnect) this.scheduleReconnect();
       });
-      ws.addEventListener('error', () => {});
+      ws.addEventListener('error', () => { });
     } catch {
       this.scheduleReconnect();
     }
