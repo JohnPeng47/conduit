@@ -1,0 +1,17 @@
+{
+  "name": "claude-annotation",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev:bridge": "vite build --watch --config vite.config.bridge.ts",
+    "dev:extension": "vite build --watch --config vite.config.extension.ts",
+    "build": "npm run build:bridge && npm run build:extension",
+    "build:bridge": "vite build --config vite.config.bridge.ts",
+    "build:extension": "vite build --config vite.config.extension.ts"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.287",
+    "typescript": "^5.7.0",
+    "vite": "^6.0.0"
+  }
+}
