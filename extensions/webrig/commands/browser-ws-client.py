@@ -44,7 +44,7 @@ def get_ws_port():
 # ── App data directory ────────────────────────────────────────────
 
 def get_app_dir():
-    """Get the .conduit app data directory (matches host.py logic)."""
+    """Get the .conduit app data directory (matches conduit.py logic)."""
     system = platform.system()
     if system == 'Windows':
         base = os.environ.get('LOCALAPPDATA', os.path.expanduser('~'))

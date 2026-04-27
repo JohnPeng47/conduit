@@ -2,7 +2,7 @@
 
 ## Architecture
 
-The system consists of a shared WebSocket relay (`host.py`) bound to `127.0.0.1:8084` and multiple Chrome extensions that connect to it. A single Conduit extension manages the lifecycle of the relay via Chrome's native messaging API. Client extensions (WebRig, Annotation, etc.) connect directly to the relay over WebSocket.
+The system consists of a shared WebSocket relay (`conduit.py`) bound to `127.0.0.1:8084` and multiple Chrome extensions that connect to it. A single Conduit extension manages the lifecycle of the relay via Chrome's native messaging API. Client extensions (WebRig, Annotation, etc.) connect directly to the relay over WebSocket.
 
 ## Trust Boundary
 

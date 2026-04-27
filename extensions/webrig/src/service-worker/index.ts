@@ -16,7 +16,7 @@ import '../tools/index';
 // -- User-Agent rule for API requests --
 import { setupUserAgentRule } from './userAgentRule';
 
-// -- WebSocket Bridge (connects directly to host.py WS server) --
+// -- WebSocket Bridge (connects directly to conduit.py WS server) --
 import {
   webSocketBridge,
   initWebSocketBridge,

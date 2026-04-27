@@ -9,8 +9,8 @@ When launched by Chrome via native messaging, this script:
   4. Routes messages between browser extensions and agents
 
 Can also be run standalone:
-    python host.py                    # start on default port
-    python host.py --port 8084        # custom port
+    python conduit.py                    # start on default port
+    python conduit.py --port 8084        # custom port
 """
 
 import asyncio

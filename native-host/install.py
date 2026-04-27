@@ -34,7 +34,7 @@ WSL = is_wsl()
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(SCRIPT_DIR)
-HOST_SCRIPT = os.path.join(SCRIPT_DIR, "host.py")
+CONDUIT_SCRIPT = os.path.join(SCRIPT_DIR, "conduit.py")
 CONDUIT_DIST = os.path.join(PROJECT_DIR, "dist", "conduit")
 
 
@@ -162,8 +162,8 @@ def check_prerequisites() -> bool:
 
     info(f"Python: {sys.version.split()[0]}")
 
-    if not os.path.exists(HOST_SCRIPT):
-        error(f"Host script not found: {HOST_SCRIPT}")
+    if not os.path.exists(CONDUIT_SCRIPT):
+        error(f"Host script not found: {CONDUIT_SCRIPT}")
         ok = False
 
     # Check for claude CLI
@@ -392,16 +392,16 @@ def create_wrapper() -> str:
     os.makedirs(APP_DIR, exist_ok=True)
 
     if SYSTEM == "Windows":
-        bat_path = os.path.join(APP_DIR, "host.bat")
+        bat_path = os.path.join(APP_DIR, "conduit.bat")
         python_exe = sys.executable.replace("/", "\\")
-        host_win = HOST_SCRIPT.replace("/", "\\")
+        host_win = CONDUIT_SCRIPT.replace("/", "\\")
         with open(bat_path, "w") as f:
             f.write(f'@echo off\r\n"{python_exe}" "{host_win}" %*\r\n')
         info(f"Created wrapper: {bat_path}")
         return bat_path
     elif WSL:
         # Create a .bat file on the Windows side that calls into WSL
-        bat_path = os.path.join(APP_DIR, "host.bat")
+        bat_path = os.path.join(APP_DIR, "conduit.bat")
         # Get the WSL distro name
         wsl_exe = find_win_exe("wsl.exe")
         raw = subprocess.check_output(
@@ -414,12 +414,12 @@ def create_wrapper() -> str:
         distro = os.environ.get("WSL_DISTRO_NAME", distros[0] if distros else "Ubuntu")
         info(f"WSL distro: {distro}")
         with open(bat_path, "w") as f:
-            f.write(f'@echo off\r\nwsl.exe -d {distro} -- {sys.executable} {HOST_SCRIPT} %*\r\n')
+            f.write(f'@echo off\r\nwsl.exe -d {distro} -- {sys.executable} {CONDUIT_SCRIPT} %*\r\n')
         info(f"Created WSL wrapper: {bat_path}")
         return bat_path
     else:
-        os.chmod(HOST_SCRIPT, 0o755)
-        return HOST_SCRIPT
+        os.chmod(CONDUIT_SCRIPT, 0o755)
+        return CONDUIT_SCRIPT
 
 
 def register_native_host(extension_ids: list[str]):
@@ -499,7 +499,7 @@ def main():
     platform_label = f"WSL ({SYSTEM})" if WSL else SYSTEM
     print(f"  Platform: {platform_label} ({platform.machine()})")
     print(f"  Project:  {PROJECT_DIR}")
-    print(f"  Host:     {HOST_SCRIPT}")
+    print(f"  Host:     {CONDUIT_SCRIPT}")
     print(f"  App dir:  {APP_DIR}")
     if WSL:
         print(f"  App dir (Win): {wsl_to_win(APP_DIR)}")
