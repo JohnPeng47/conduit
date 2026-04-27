@@ -1,5 +1,5 @@
 /**
- * Conduit Status Popup - displays host status, clients, and message log.
+ * Conduit Status Popup - displays host status and connected WS clients.
  * Polls the service worker every 2 seconds for updates.
  */
 
@@ -12,21 +12,10 @@ interface ConduitStatus {
   lastError: string | null;
 }
 
-interface ClientInfo {
-  extensionId: string;
+interface ConnectionInfo {
+  client_id: string;
   name: string;
-  connectedAt: number;
-  lastMessageAt: number;
-  lastMessage: string;
-  messageCount: number;
-}
-
-interface MessageEntry {
-  timestamp: number;
-  from: string;
-  direction: 'client->host' | 'host->client';
-  type: string;
-  preview: string;
+  is_extension: boolean;
 }
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -43,29 +32,11 @@ function formatUptime(since: number | null): string {
   return `${h}h ${m}m`;
 }
 
-function formatTime(ts: number): string {
-  return new Date(ts).toLocaleTimeString('en-US', {
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-}
-
-function formatAgo(ts: number): string {
-  const seconds = Math.floor((Date.now() - ts) / 1000);
-  if (seconds < 5) return 'just now';
-  if (seconds < 60) return `${seconds}s ago`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-  return `${Math.floor(seconds / 3600)}h ago`;
-}
-
 function updateStatus(data: {
   bridge: ConduitStatus;
-  clients: ClientInfo[];
-  messages: MessageEntry[];
+  connections: ConnectionInfo[];
 }) {
-  const { bridge, clients, messages } = data;
+  const { bridge, connections } = data;
   const indicator = $('statusIndicator');
   const label = $('statusLabel');
 
@@ -85,38 +56,18 @@ function updateStatus(data: {
   $('wsPort').textContent = bridge.wsPort ? String(bridge.wsPort) : '--';
   $('reconnectAttempts').textContent = String(bridge.reconnectAttempts);
 
-  // Clients
-  $('clientCount').textContent = String(clients.length);
+  // Connections from conduit.py
+  $('clientCount').textContent = String(connections.length);
   const clientList = $('clientList');
-  if (clients.length === 0) {
+  if (connections.length === 0) {
     clientList.innerHTML = '<div class="empty">No clients connected</div>';
   } else {
-    clientList.innerHTML = clients.map((c) => `
-      <div class="client-item">
-        <div>
-          <div class="client-name">${escHtml(c.name)}</div>
-          <div class="client-meta">${c.messageCount} msgs | last: ${formatAgo(c.lastMessageAt)}</div>
-        </div>
-        <div class="client-meta">${escHtml(c.lastMessage)}</div>
-      </div>
-    `).join('');
-  }
-
-  // Messages (newest first)
-  const msgLog = $('messageLog');
-  const sorted = [...messages].sort((a, b) => b.timestamp - a.timestamp);
-  if (sorted.length === 0) {
-    msgLog.innerHTML = '<div class="empty">No messages yet</div>';
-  } else {
-    msgLog.innerHTML = sorted.slice(0, 30).map((m) => {
-      const dirClass = m.direction === 'client->host' ? 'outgoing' : 'incoming';
-      const arrow = m.direction === 'client->host' ? '>' : '<';
+    clientList.innerHTML = connections.map((c) => {
+      const typeLabel = c.is_extension ? 'extension' : 'agent';
       return `
-        <div class="msg-item">
-          <span class="msg-time">${formatTime(m.timestamp)}</span>
-          <span class="msg-direction ${dirClass}">${arrow}</span>
-          <span class="msg-type">${escHtml(m.type)}</span>
-          <span class="msg-preview">${escHtml(m.from)}</span>
+        <div class="client-item">
+          <div class="client-name">${escHtml(c.name)}</div>
+          <div class="client-meta">${typeLabel}</div>
         </div>
       `;
     }).join('');
@@ -141,18 +92,15 @@ function poll() {
   });
 }
 
-// Reconnect button
 $('reconnectBtn').addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'reconnect' }, () => {
     setTimeout(poll, 500);
   });
 });
 
-// Start polling
 poll();
 pollTimer = setInterval(poll, 2000);
 
-// Stop polling when popup closes
 window.addEventListener('unload', () => {
   if (pollTimer) clearInterval(pollTimer);
 });

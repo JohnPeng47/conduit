@@ -9,7 +9,7 @@
  * Chat history is displayed as a scrollable agent/user conversation.
  */
 
-import { conduitClient, type ChatHistoryEntry } from '../lib/conduit-client';
+import { conduitClient } from '../lib/conduit-client';
 import {
   scrapeMessagesUpToSelection,
   formatMessages,

@@ -95,20 +95,29 @@ def install_all_skills():
         for dest_name, src_rel in manifest.get("skills", {}).items():
             src = os.path.join(ext_dir, src_rel)
             if os.path.isfile(src):
-                shutil.copy2(src, os.path.join(commands_dir, dest_name))
-                installed.append(f"{ext_name}/{dest_name}")
+                try:
+                    shutil.copy2(src, os.path.join(commands_dir, dest_name))
+                    installed.append(f"{ext_name}/{dest_name}")
+                except OSError as e:
+                    logger.warning(f"Failed to install {ext_name}/{dest_name}: {e}")
 
         # Install commands (scripts)
         for dest_name, src_rel in manifest.get("commands", {}).items():
             src = os.path.join(ext_dir, src_rel)
             if os.path.isfile(src):
-                dst = os.path.join(commands_dir, dest_name)
-                shutil.copy2(src, dst)
-                os.chmod(dst, 0o755)
-                installed.append(f"{ext_name}/{dest_name}")
+                try:
+                    dst = os.path.join(commands_dir, dest_name)
+                    shutil.copy2(src, dst)
+                    os.chmod(dst, 0o755)
+                    installed.append(f"{ext_name}/{dest_name}")
+                except OSError as e:
+                    logger.warning(f"Failed to install {ext_name}/{dest_name}: {e}")
 
     if installed:
         logger.info(f"Installed {len(installed)} skill(s): {installed}")
+
+
+_conduit_server: "ConduitServer | None" = None
 
 
 def native_messaging_loop(shutdown_event: threading.Event):
@@ -123,7 +132,13 @@ def native_messaging_loop(shutdown_event: threading.Event):
             if msg_type == "ping":
                 native_write({"type": "pong", "status": "running"})
             elif msg_type == "get_status":
-                native_write({"type": "status", "ws_port": DEFAULT_PORT, "status": "running"})
+                connections = _get_connections_snapshot()
+                native_write({
+                    "type": "status",
+                    "ws_port": DEFAULT_PORT,
+                    "status": "running",
+                    "connections": connections,
+                })
             elif msg_type == "conduit_connected":
                 logger.info(f"Conduit extension connected: {msg.get('name', 'unknown')}")
                 install_all_skills()
@@ -137,6 +152,20 @@ def native_messaging_loop(shutdown_event: threading.Event):
         logger.error(f"Native messaging loop error: {e}")
     finally:
         shutdown_event.set()
+
+
+def _get_connections_snapshot() -> list[dict]:
+    """Get a snapshot of connected WS clients for the status popup."""
+    if not _conduit_server:
+        return []
+    result = []
+    for cid, client in _conduit_server.clients.items():
+        result.append({
+            "client_id": cid,
+            "name": client.name or "unnamed",
+            "is_extension": client.is_extension,
+        })
+    return result
 
 
 def is_native_messaging() -> bool:
@@ -569,8 +598,10 @@ def main():
     msg_logger = MessageLogger(log_dir)
     msg_logger.open()
 
+    global _conduit_server
     agent_pool = AgentPool(pool_size=args.pool_size, storage_root=args.storage_root)
     server = ConduitServer(args.host, args.port, agent_pool, msg_logger)
+    _conduit_server = server
     shutdown_event = threading.Event()
 
     if native_mode:
