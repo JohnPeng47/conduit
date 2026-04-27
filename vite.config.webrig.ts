@@ -8,41 +8,36 @@ function copyStaticFiles(): Plugin {
     closeBundle() {
       const outDir = resolve(__dirname, 'dist/webrig');
 
-      // Manifest
       copyFileSync(
-        resolve(__dirname, 'webrig/manifest.json'),
+        resolve(__dirname, 'extensions/webrig/manifest.json'),
         resolve(outDir, 'manifest.json'),
       );
 
-      // Icon
       copyFileSync(
-        resolve(__dirname, 'webrig/assets/icon-128.png'),
+        resolve(__dirname, 'extensions/webrig/assets/icon-128.png'),
         resolve(outDir, 'icon-128.png'),
       );
 
-      // Offscreen document
       copyFileSync(
-        resolve(__dirname, 'webrig/src/offscreen.html'),
+        resolve(__dirname, 'extensions/webrig/src/offscreen.html'),
         resolve(outDir, 'offscreen.html'),
       );
       copyFileSync(
-        resolve(__dirname, 'webrig/src/offscreen.js'),
+        resolve(__dirname, 'extensions/webrig/src/offscreen.js'),
         resolve(outDir, 'offscreen.js'),
       );
 
-      // Blocked page
-      if (existsSync(resolve(__dirname, 'webrig/src/blocked.html'))) {
+      if (existsSync(resolve(__dirname, 'extensions/webrig/src/blocked.html'))) {
         copyFileSync(
-          resolve(__dirname, 'webrig/src/blocked.html'),
+          resolve(__dirname, 'extensions/webrig/src/blocked.html'),
           resolve(outDir, 'blocked.html'),
         );
       }
 
-      // Options page
       const optionsDir = resolve(outDir, 'options');
       if (!existsSync(optionsDir)) mkdirSync(optionsDir, { recursive: true });
       copyFileSync(
-        resolve(__dirname, 'webrig/src/options/options.html'),
+        resolve(__dirname, 'extensions/webrig/src/options/options.html'),
         resolve(optionsDir, 'options.html'),
       );
     },
@@ -55,11 +50,11 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       input: {
-        'service-worker': resolve(__dirname, 'webrig/src/service-worker/index.ts'),
-        'content-scripts/accessibility-tree': resolve(__dirname, 'webrig/src/content-scripts/accessibility-tree.ts'),
-        'content-scripts/agent-visual-indicator': resolve(__dirname, 'webrig/src/content-scripts/agent-visual-indicator.ts'),
-        'content-scripts/content-script': resolve(__dirname, 'webrig/src/content-scripts/content-script.ts'),
-        'content-scripts/x-post-rename': resolve(__dirname, 'webrig/src/content-scripts/x-post-rename.ts'),
+        'service-worker': resolve(__dirname, 'extensions/webrig/src/service-worker/index.ts'),
+        'content-scripts/accessibility-tree': resolve(__dirname, 'extensions/webrig/src/content-scripts/accessibility-tree.ts'),
+        'content-scripts/agent-visual-indicator': resolve(__dirname, 'extensions/webrig/src/content-scripts/agent-visual-indicator.ts'),
+        'content-scripts/content-script': resolve(__dirname, 'extensions/webrig/src/content-scripts/content-script.ts'),
+        'content-scripts/x-post-rename': resolve(__dirname, 'extensions/webrig/src/content-scripts/x-post-rename.ts'),
       },
       output: {
         entryFileNames: '[name].js',

@@ -5,8 +5,8 @@
  * Registers browser automation tools and handles inbound tool calls.
  */
 
-import { BridgeExtensionClient } from '../../../lib/extension/js/ws-client';
-import type { ToolCallMessage } from '../../../lib/client/js/types';
+import { BridgeExtensionClient } from '../../../../lib/extension/js/ws-client';
+import type { ToolCallMessage } from '../../../../lib/client/js/types';
 import { toolRegistry } from '../tools/registry';
 import { tabManager } from './tabManager';
 

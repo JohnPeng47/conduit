@@ -1,23 +1,32 @@
 /**
- * Bridge WebSocket Client (for browser extensions)
+ * Bridge Extension Client (for Chrome extension service workers)
  *
- * Connects to the bridge relay's WebSocket server from a Chrome extension
- * service worker. Handles registration, reconnection, heartbeat, and
- * typed message dispatching.
+ * Connects to the bridge relay and handles:
+ *   - Registration (sends extension identity + capabilities on connect)
+ *   - Heartbeat (auto-responds to ping)
+ *   - Tool list auto-response (if tools are registered)
+ *   - Reconnection with exponential backoff
+ *
+ * Extension-specific message handling is done by the extension itself
+ * via onMessage(). The client doesn't know or care about extension-specific
+ * message formats — it just dispatches JSON by `type` field.
  *
  * Usage:
- *   import { BridgeExtensionClient } from '../../lib/extension/js/ws-client';
- *
  *   const client = new BridgeExtensionClient({
- *     name: 'webrig',
- *     capabilities: ['tool_call', 'list_tools'],
- *     tools: toolRegistry.getAllSchemas(),
+ *     name: 'my-extension',
+ *     capabilities: ['tool_call', 'my_custom_msg'],
+ *     tools: [...],  // optional: Anthropic tool schemas
  *   });
  *
- *   client.onMessage('tool_call', async (msg) => {
- *     const result = await executeTool(msg);
- *     client.send({type: 'tool_result', ...result});
- *   });
+ *   // Handle any inbound message type
+ *   client.onMessage('tool_call', async (msg) => { ... });
+ *   client.onMessage('my_custom_msg', async (msg) => { ... });
+ *
+ *   // Send any outbound message (bridge forwards without parsing)
+ *   client.send({ type: 'my_custom_response', data: '...' });
+ *
+ *   // Send + await response matched by request_id
+ *   const resp = await client.request({ type: 'get_something', ... });
  *
  *   client.connect();
  */
@@ -25,22 +34,20 @@
 import {
   DEFAULT_WS_PORT,
   type ExtensionConnectedMessage,
-  type InboundExtensionMessage,
-  type OutboundExtensionMessage,
   type ToolSchema,
 } from '../../client/js/types';
 
 export { DEFAULT_WS_PORT } from '../../client/js/types';
-export type { InboundExtensionMessage, OutboundExtensionMessage } from '../../client/js/types';
+export type { ToolSchema, ToolCallMessage, ToolResultMessage, ErrorMessage } from '../../client/js/types';
 
 export interface ExtensionClientConfig {
   /** Unique extension name for routing */
   name: string;
-  /** Message types this extension handles inbound */
+  /** Inbound message types this extension handles (declared to host for capability routing) */
   capabilities: string[];
-  /** Tools this extension provides (for tool-providing extensions like webrig) */
+  /** Tools this extension provides — host routes matching tool_call messages here */
   tools?: ToolSchema[];
-  /** WebSocket port (default: 8084) */
+  /** WS port (default: 8084) */
   port?: number;
   /** Max reconnect attempts (default: 30) */
   maxReconnectAttempts?: number;
@@ -94,12 +101,13 @@ export class BridgeExtensionClient {
     this.clearReconnectTimer();
     this.reconnectAttempts = 0;
     if (this.ws) {
-      try { this.ws.close(1000, 'Client closing'); } catch { /* ignore */ }
+      try { this.ws.close(1000, 'Client closing'); } catch { /* */ }
       this.ws = null;
     }
   }
 
-  send(msg: OutboundExtensionMessage | Record<string, unknown>): void {
+  /** Send any JSON message. Bridge forwards without parsing. */
+  send(msg: Record<string, unknown>): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       console.warn(`${LOG} Cannot send - not connected`);
       return;
@@ -111,9 +119,7 @@ export class BridgeExtensionClient {
     }
   }
 
-  /**
-   * Send a message and await a response matched by request_id.
-   */
+  /** Send a message and await a response matched by request_id. */
   request(msg: Record<string, unknown>, timeoutMs = 30000): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {
       const requestId = (msg.request_id as string) || crypto.randomUUID();
@@ -125,20 +131,13 @@ export class BridgeExtensionClient {
       }, timeoutMs);
 
       this.pendingRequests.set(requestId, { resolve, timer });
-      this.send(msg as OutboundExtensionMessage);
+      this.send(msg);
     });
   }
 
-  /**
-   * Register a handler for a specific inbound message type.
-   */
-  onMessage<T extends InboundExtensionMessage = InboundExtensionMessage>(
-    type: T['type'],
-    handler: MessageHandler<T>,
-  ): () => void {
-    if (!this.handlers.has(type)) {
-      this.handlers.set(type, new Set());
-    }
+  /** Register a handler for a specific inbound message type. */
+  onMessage<T = Record<string, unknown>>(type: string, handler: MessageHandler<T>): () => void {
+    if (!this.handlers.has(type)) this.handlers.set(type, new Set());
     this.handlers.get(type)!.add(handler as MessageHandler);
     return () => this.handlers.get(type)?.delete(handler as MessageHandler);
   }
@@ -163,12 +162,10 @@ export class BridgeExtensionClient {
       ws.addEventListener('close', (event) => {
         console.log(`${LOG} Disconnected (code=${event.code})`);
         this.ws = null;
-        if (!this.closed) {
-          this.scheduleReconnect();
-        }
+        if (!this.closed) this.scheduleReconnect();
       });
 
-      ws.addEventListener('error', () => { /* close fires next */ });
+      ws.addEventListener('error', () => {});
     } catch (err) {
       console.error(`${LOG} WebSocket creation failed:`, err);
       this.scheduleReconnect();
@@ -183,26 +180,19 @@ export class BridgeExtensionClient {
       tools: this.config.tools.map((t) => t.name),
       tool_schemas: this.config.tools,
     };
-    this.send(msg);
+    this.send(msg as unknown as Record<string, unknown>);
   }
 
   private handleRawMessage(data: string): void {
     let msg: Record<string, unknown>;
-    try {
-      msg = JSON.parse(data);
-    } catch {
-      return;
-    }
+    try { msg = JSON.parse(data); } catch { return; }
 
     const type = msg.type as string;
 
-    // Ping/pong heartbeat
-    if (type === 'ping') {
-      this.send({ type: 'pong' });
-      return;
-    }
+    // Auto: ping → pong
+    if (type === 'ping') { this.send({ type: 'pong' }); return; }
 
-    // Auto-respond to list_tools
+    // Auto: list_tools → respond with registered tools
     if (type === 'list_tools' && this.config.tools.length > 0) {
       this.send({
         type: 'tool_list',
@@ -212,7 +202,7 @@ export class BridgeExtensionClient {
       return;
     }
 
-    // Check for pending request match
+    // Check pending request match
     const requestId = msg.request_id as string | undefined;
     if (requestId && this.pendingRequests.has(requestId)) {
       const pending = this.pendingRequests.get(requestId)!;
@@ -227,7 +217,7 @@ export class BridgeExtensionClient {
     if (handlers) {
       for (const handler of handlers) {
         try {
-          const result = handler(msg as InboundExtensionMessage);
+          const result = handler(msg);
           if (result instanceof Promise) {
             result.catch((err) => console.error(`${LOG} Handler error:`, err));
           }
@@ -239,33 +229,15 @@ export class BridgeExtensionClient {
   }
 
   private scheduleReconnect(): void {
-    if (this.closed) return;
-    this.reconnectAttempts++;
-
-    if (this.reconnectAttempts > this.config.maxReconnectAttempts) {
-      console.error(`${LOG} Max reconnect attempts exceeded`);
-      return;
-    }
-
-    const delay = Math.min(
-      BASE_DELAY_MS * Math.pow(BACKOFF_FACTOR, this.reconnectAttempts - 1),
-      MAX_DELAY_MS,
-    );
-
+    if (this.closed || ++this.reconnectAttempts > this.config.maxReconnectAttempts) return;
+    const delay = Math.min(BASE_DELAY_MS * Math.pow(BACKOFF_FACTOR, this.reconnectAttempts - 1), MAX_DELAY_MS);
     if (this.reconnectAttempts <= 3 || this.reconnectAttempts % 5 === 0) {
       console.log(`${LOG} Reconnecting in ${Math.round(delay / 1000)}s (attempt ${this.reconnectAttempts})`);
     }
-
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      this.connect();
-    }, delay);
+    this.reconnectTimer = setTimeout(() => { this.reconnectTimer = null; this.connect(); }, delay);
   }
 
   private clearReconnectTimer(): void {
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
   }
 }

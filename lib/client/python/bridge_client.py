@@ -1,7 +1,10 @@
 """
 Bridge WebSocket Client (Python)
 
-Connects to the bridge relay's WebSocket server for agent/CLI use.
+Generic agent/CLI client for connecting to the bridge relay.
+Sends tool calls to browser extensions and receives results.
+Can also send arbitrary JSON messages that the host forwards
+to the appropriate extension.
 
 Usage:
     import asyncio
@@ -11,13 +14,15 @@ Usage:
         client = BridgeClient(name="my-agent")
         await client.connect()
 
-        # Call a tool on a connected browser extension
-        result = await client.tool_call("screenshot", tab_id=0)
-        print(result)
+        # Call a browser tool (routed to the extension that registered it)
+        result = await client.tool_call("screenshot", args={"format": "png"})
+        print(result["content"])
 
-        # List available tools
+        # List available tools across all connected extensions
         tools = await client.list_tools()
-        print(tools)
+
+        # Send any arbitrary message (forwarded to matching extension)
+        resp = await client.request({"type": "my_custom_msg", "data": "hello"})
 
         await client.close()
 
@@ -41,13 +46,11 @@ DEFAULT_PORT = 8084
 
 @dataclass
 class BridgeClient:
-    """WebSocket client for connecting to the bridge relay as an agent."""
+    """Generic WebSocket client for connecting to the bridge relay as an agent."""
 
     name: str
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
-    auto_reconnect: bool = True
-    max_reconnect_attempts: int = 30
 
     _ws: Any = field(default=None, repr=False)
     _pending: dict = field(default_factory=dict, repr=False)
@@ -83,6 +86,25 @@ class BridgeClient:
             await self._ws.close()
             self._ws = None
 
+    async def send(self, msg: dict):
+        """Send any JSON message to the relay (forwarded to appropriate extension)."""
+        await self._send(msg)
+
+    async def request(self, msg: dict, timeout: float = 30.0) -> dict:
+        """Send a message and wait for response matched by tool_use_id or request_id."""
+        request_id = msg.get("tool_use_id") or msg.get("request_id") or str(uuid.uuid4())
+        if "tool_use_id" not in msg and "request_id" not in msg:
+            msg["request_id"] = request_id
+
+        future = asyncio.get_event_loop().create_future()
+        self._pending[request_id] = future
+        await self._send(msg)
+        try:
+            return await asyncio.wait_for(future, timeout=timeout)
+        except asyncio.TimeoutError:
+            self._pending.pop(request_id, None)
+            raise TimeoutError(f"Request timed out after {timeout}s")
+
     async def tool_call(
         self,
         tool: str,
@@ -90,10 +112,7 @@ class BridgeClient:
         tab_id: int | None = None,
         timeout: float = 30.0,
     ) -> dict:
-        """Execute a tool on a connected browser extension.
-
-        Returns the tool result message.
-        """
+        """Execute a tool on a connected browser extension."""
         tool_use_id = str(uuid.uuid4())
         msg = {
             "type": "tool_call",
@@ -103,36 +122,17 @@ class BridgeClient:
         }
         if tab_id is not None:
             msg["tab_id"] = tab_id
-
-        return await self._request(msg, tool_use_id, timeout)
+        return await self.request(msg, timeout)
 
     async def list_tools(self, timeout: float = 5.0) -> dict:
-        """Request tool list from connected browser extensions."""
-        request_id = str(uuid.uuid4())
-        msg = {"type": "list_tools", "request_id": request_id}
-        return await self._request(msg, request_id, timeout)
-
-    async def list_browsers(self, timeout: float = 5.0) -> dict:
-        """List connected browser extensions."""
-        request_id = str(uuid.uuid4())
-        msg = {"type": "list_browsers", "request_id": request_id}
-        return await self._request(msg, request_id, timeout)
-
-    async def list_tab_groups(self, timeout: float = 5.0) -> dict:
-        """Request tab groups from connected browser extensions."""
-        request_id = str(uuid.uuid4())
-        msg = {"type": "list_tab_groups", "request_id": request_id}
-        return await self._request(msg, request_id, timeout)
+        """Request tool list from connected extensions."""
+        return await self.request({"type": "list_tools"}, timeout)
 
     def on(self, message_type: str, handler: Callable):
-        """Register a handler for a specific message type."""
+        """Register a handler for a specific inbound message type."""
         if message_type not in self._handlers:
             self._handlers[message_type] = []
         self._handlers[message_type].append(handler)
-
-    async def send(self, msg: dict):
-        """Send a raw message to the relay."""
-        await self._send(msg)
 
     # -- Private --
 
@@ -141,19 +141,7 @@ class BridgeClient:
             raise ConnectionError("Not connected")
         await self._ws.send(json.dumps(msg))
 
-    async def _request(self, msg: dict, request_id: str, timeout: float) -> dict:
-        """Send a message and wait for a response matched by tool_use_id or request_id."""
-        future = asyncio.get_event_loop().create_future()
-        self._pending[request_id] = future
-        await self._send(msg)
-        try:
-            return await asyncio.wait_for(future, timeout=timeout)
-        except asyncio.TimeoutError:
-            self._pending.pop(request_id, None)
-            raise TimeoutError(f"Request {request_id} timed out after {timeout}s")
-
     async def _receive_loop(self):
-        """Background task that receives messages and routes them."""
         try:
             async for raw in self._ws:
                 try:
@@ -163,16 +151,13 @@ class BridgeClient:
 
                 msg_type = msg.get("type", "")
 
-                # Handle ping
+                # Auto-respond to ping
                 if msg_type == "ping":
                     await self._send({"type": "pong"})
                     continue
 
-                # Check pending requests
-                tool_use_id = msg.get("tool_use_id")
-                request_id = msg.get("request_id")
-                match_id = tool_use_id or request_id
-
+                # Match pending requests by tool_use_id or request_id
+                match_id = msg.get("tool_use_id") or msg.get("request_id")
                 if match_id and match_id in self._pending:
                     future = self._pending.pop(match_id)
                     if not future.done():
@@ -180,8 +165,7 @@ class BridgeClient:
                     continue
 
                 # Dispatch to handlers
-                handlers = self._handlers.get(msg_type, [])
-                for handler in handlers:
+                for handler in self._handlers.get(msg_type, []):
                     try:
                         result = handler(msg)
                         if asyncio.iscoroutine(result):
@@ -193,5 +177,3 @@ class BridgeClient:
             pass
         except asyncio.CancelledError:
             raise
-        except Exception as e:
-            print(f"[BridgeClient] Receive loop error: {e}")

@@ -5,7 +5,7 @@
  * Handles queries from the content script and relays them to the agent pool.
  */
 
-import { BridgeExtensionClient } from '../../../lib/extension/js/ws-client';
+import { BridgeExtensionClient } from '../../../../lib/extension/js/ws-client';
 
 const LOG = '[AnnotationSW]';
 

@@ -9,27 +9,26 @@ function copyStaticFiles(): Plugin {
       const outDir = resolve(__dirname, 'dist/extension');
 
       copyFileSync(
-        resolve(__dirname, 'extension/manifest.json'),
+        resolve(__dirname, 'extensions/annotation/manifest.json'),
         resolve(outDir, 'manifest.json'),
       );
 
       const optionsDir = resolve(outDir, 'options');
       if (!existsSync(optionsDir)) mkdirSync(optionsDir, { recursive: true });
       copyFileSync(
-        resolve(__dirname, 'extension/src/options/options.html'),
+        resolve(__dirname, 'extensions/annotation/src/options/options.html'),
         resolve(optionsDir, 'options.html'),
       );
 
       const contentDir = resolve(outDir, 'content');
       if (!existsSync(contentDir)) mkdirSync(contentDir, { recursive: true });
       copyFileSync(
-        resolve(__dirname, 'extension/src/content/styles.css'),
+        resolve(__dirname, 'extensions/annotation/src/content/styles.css'),
         resolve(contentDir, 'styles.css'),
       );
 
-      // Copy icon
       copyFileSync(
-        resolve(__dirname, 'extension/assets/icon-128.png'),
+        resolve(__dirname, 'extensions/annotation/assets/icon-128.png'),
         resolve(outDir, 'icon-128.png'),
       );
     },
@@ -42,9 +41,9 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       input: {
-        'service-worker': resolve(__dirname, 'extension/src/service-worker/index.ts'),
-        'content/index': resolve(__dirname, 'extension/src/content/index.ts'),
-        'options/options': resolve(__dirname, 'extension/src/options/index.ts'),
+        'service-worker': resolve(__dirname, 'extensions/annotation/src/service-worker/index.ts'),
+        'content/index': resolve(__dirname, 'extensions/annotation/src/content/index.ts'),
+        'options/options': resolve(__dirname, 'extensions/annotation/src/options/index.ts'),
       },
       output: {
         entryFileNames: '[name].js',
