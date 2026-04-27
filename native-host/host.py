@@ -250,9 +250,16 @@ class BridgeServer:
         self.clients: dict[str, ClientConnection] = {}
 
     async def handler(self, websocket):
+        # Verify the connection originates from localhost
+        remote = websocket.remote_address
+        if remote and remote[0] not in ("127.0.0.1", "::1", "localhost"):
+            logger.warning(f"Rejected non-localhost connection from {remote[0]}")
+            await websocket.close(4003, "Only localhost connections allowed")
+            return
+
         client_id = str(id(websocket))
         self.clients[client_id] = ClientConnection(ws=websocket, client_id=client_id)
-        logger.info(f"Client connected: {client_id}")
+        logger.info(f"Client connected: {client_id} from {remote}")
 
         try:
             async for raw_message in websocket:

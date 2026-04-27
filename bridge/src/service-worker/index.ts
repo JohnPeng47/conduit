@@ -43,7 +43,30 @@ chrome.runtime.onMessageExternal.addListener(
       case 'register': {
         const name = (message['name'] as string) || extensionId;
         clientRegistry.registerClient(extensionId, name);
-        sendResponse({ type: 'registered', status: 'ok' });
+        const status = nativeBridge.getStatus();
+        sendResponse({
+          type: 'registered',
+          status: 'ok',
+          wsPort: status.wsPort,
+          hostConnected: status.connected,
+        });
+        return false;
+      }
+
+      case 'get_ws_port': {
+        const status = nativeBridge.getStatus();
+        sendResponse({
+          type: 'ws_port',
+          port: status.wsPort,
+          hostConnected: status.connected,
+        });
+        return false;
+      }
+
+      case 'restart_host': {
+        nativeBridge.close();
+        nativeBridge.connect();
+        sendResponse({ type: 'ok' });
         return false;
       }
 

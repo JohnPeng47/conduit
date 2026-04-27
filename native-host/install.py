@@ -558,7 +558,24 @@ def main():
     register_native_host(extension_ids)
 
     header("Installation complete")
-    print("  Restart Chrome to activate.")
+    print("  Restart Chrome to activate the bridge.")
+    print()
+
+    # Show paths for loading other extensions
+    ext_dist = os.path.join(PROJECT_DIR, "dist", "extension")
+    wr_dist = os.path.join(PROJECT_DIR, "dist", "webrig")
+    if WSL:
+        ext_display = wsl_to_win(ext_dist)
+        wr_display = wsl_to_win(wr_dist)
+    else:
+        ext_display = ext_dist
+        wr_display = wr_dist
+
+    print("  Also load these as unpacked extensions (chrome://extensions):")
+    print(f"    Annotation: {ext_display}")
+    print(f"    WebRig:     {wr_display}")
+    print()
+    print("  Then set the Bridge Extension ID in each extension's options page.")
     print(f"  Logs: {APP_DIR}\n")
 
 

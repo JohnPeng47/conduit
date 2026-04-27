@@ -5,9 +5,11 @@
   "scripts": {
     "dev:bridge": "vite build --watch --config vite.config.bridge.ts",
     "dev:extension": "vite build --watch --config vite.config.extension.ts",
-    "build": "npm run build:bridge && npm run build:extension",
+    "dev:webrig": "vite build --watch --config vite.config.webrig.ts",
+    "build": "npm run build:bridge && npm run build:extension && npm run build:webrig",
     "build:bridge": "vite build --config vite.config.bridge.ts",
-    "build:extension": "vite build --config vite.config.extension.ts"
+    "build:extension": "vite build --config vite.config.extension.ts",
+    "build:webrig": "vite build --config vite.config.webrig.ts"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.287",

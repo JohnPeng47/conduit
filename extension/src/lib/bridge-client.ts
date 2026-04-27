@@ -1,33 +1,15 @@
 /**
- * Bridge Client - content script side communication with the service worker.
+ * Bridge Client — content script side communication with the service worker.
  *
- * Provides a clean async API for the content script to interact with
- * the bridge extension and native host via the service worker.
+ * Content scripts cannot open WebSocket connections directly,
+ * so this module sends messages to the extension's service worker
+ * which forwards them to the WS relay.
  */
 
 export interface QueryResponse {
   response: string;
   agentId: string;
   chatId: string;
-}
-
-export interface BridgeStatusResponse {
-  bridge: {
-    connected: boolean;
-    confirmed: boolean;
-    wsPort: number | null;
-    hostUpSince: number | null;
-    reconnectAttempts: number;
-    lastError: string | null;
-  };
-  clients: Array<{
-    extensionId: string;
-    name: string;
-    connectedAt: number;
-    lastMessageAt: number;
-    lastMessage: string;
-    messageCount: number;
-  }>;
 }
 
 export interface ChatHistoryEntry {
@@ -65,11 +47,6 @@ export const bridgeClient = {
       agentId: (resp.agent_id as string) || '',
       chatId: (resp.chat_id as string) || chatId,
     };
-  },
-
-  async getStatus(): Promise<BridgeStatusResponse> {
-    const resp = await sendToSW({ type: 'get_bridge_status' });
-    return resp as unknown as BridgeStatusResponse;
   },
 
   async getChatHistory(chatId: string): Promise<ChatHistoryEntry[]> {

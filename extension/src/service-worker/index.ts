@@ -1,83 +1,34 @@
 /**
  * Annotation Extension Service Worker
  *
- * Relays messages between the content script and the bridge extension.
- * Also handles tab detection for agent pool warming.
+ * Connects directly to ws://localhost:8084 via the shared bridge client.
+ * Handles queries from the content script and relays them to the agent pool.
  */
+
+import { BridgeExtensionClient } from '../../../lib/extension/js/ws-client';
 
 const LOG = '[AnnotationSW]';
 
-// Bridge extension ID - configurable via options
-let bridgeExtensionId: string | null = null;
-
-// Load config on startup
-chrome.storage.sync.get(['bridgeExtensionId', 'storagePath', 'poolSize'], (result) => {
-  bridgeExtensionId = result.bridgeExtensionId || null;
-  console.log(`${LOG} Config loaded. Bridge ID: ${bridgeExtensionId || '(not set)'}`);
-
-  if (bridgeExtensionId) {
-    registerWithBridge();
-  }
+const client = new BridgeExtensionClient({
+  name: 'annotation',
+  capabilities: ['query_response', 'pool_warmed', 'chat_history', 'storage_root_set'],
 });
 
-// Listen for config changes
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'sync' && changes.bridgeExtensionId) {
-    bridgeExtensionId = changes.bridgeExtensionId.newValue || null;
-    console.log(`${LOG} Bridge ID updated: ${bridgeExtensionId}`);
-    if (bridgeExtensionId) {
-      registerWithBridge();
-    }
+// Connect on load
+client.connect();
+
+// Load storage config and send to host
+chrome.storage.sync.get(['storagePath'], (result) => {
+  if (result.storagePath) {
+    // Will be sent once connected
+    const interval = setInterval(() => {
+      if (client.isConnected) {
+        client.send({ type: 'set_storage_root', path: result.storagePath });
+        clearInterval(interval);
+      }
+    }, 1000);
   }
 });
-
-function registerWithBridge(): void {
-  if (!bridgeExtensionId) return;
-  chrome.runtime.sendMessage(
-    bridgeExtensionId,
-    { type: 'register', name: 'claude-annotation' },
-    (response) => {
-      if (chrome.runtime.lastError) {
-        console.warn(`${LOG} Failed to register with bridge:`, chrome.runtime.lastError.message);
-        return;
-      }
-      console.log(`${LOG} Registered with bridge:`, response);
-    }
-  );
-}
-
-function sendToBridge(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    if (!bridgeExtensionId) {
-      reject(new Error('Bridge extension ID not configured'));
-      return;
-    }
-    chrome.runtime.sendMessage(
-      bridgeExtensionId,
-      { type: 'relay', payload },
-      (response) => {
-        if (chrome.runtime.lastError) {
-          reject(new Error(chrome.runtime.lastError.message));
-          return;
-        }
-        resolve(response as Record<string, unknown>);
-      }
-    );
-  });
-}
-
-function sendToBridgeFireAndForget(payload: Record<string, unknown>): void {
-  if (!bridgeExtensionId) return;
-  chrome.runtime.sendMessage(
-    bridgeExtensionId,
-    { type: 'relay_fire_and_forget', payload },
-    () => {
-      if (chrome.runtime.lastError) {
-        console.warn(`${LOG} Fire-and-forget failed:`, chrome.runtime.lastError.message);
-      }
-    }
-  );
-}
 
 // Handle messages from content script
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -85,7 +36,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   switch (type) {
     case 'warm_pool': {
-      sendToBridge({ type: 'warm_pool' })
+      client.request({ type: 'warm_pool' })
         .then((resp) => sendResponse(resp))
         .catch((err) => sendResponse({ type: 'error', message: err.message }));
       return true;
@@ -93,34 +44,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
     case 'query': {
       const { query, context, chatId } = message;
-      sendToBridge({ type: 'query', query, context, chat_id: chatId })
+      client.request({ type: 'query', query, context, chat_id: chatId })
         .then((resp) => sendResponse(resp))
         .catch((err) => sendResponse({ type: 'error', message: err.message }));
       return true;
     }
 
-    case 'get_bridge_status': {
-      if (!bridgeExtensionId) {
-        sendResponse({ type: 'error', message: 'Bridge not configured' });
-        return false;
-      }
-      chrome.runtime.sendMessage(
-        bridgeExtensionId,
-        { type: 'get_bridge_status' },
-        (response) => {
-          if (chrome.runtime.lastError) {
-            sendResponse({ type: 'error', message: chrome.runtime.lastError.message });
-            return;
-          }
-          sendResponse(response);
-        }
-      );
-      return true;
-    }
-
     case 'get_chat_history': {
       const { chatId } = message;
-      sendToBridge({ type: 'get_chat_history', chat_id: chatId })
+      client.request({ type: 'get_chat_history', chat_id: chatId })
         .then((resp) => sendResponse(resp))
         .catch((err) => sendResponse({ type: 'error', message: err.message }));
       return true;
@@ -128,17 +60,25 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
     case 'set_storage_root': {
       const { path } = message;
-      sendToBridge({ type: 'set_storage_root', path })
+      client.request({ type: 'set_storage_root', path })
         .then((resp) => sendResponse(resp))
         .catch((err) => sendResponse({ type: 'error', message: err.message }));
       return true;
     }
 
     case 'get_config': {
-      chrome.storage.sync.get(['bridgeExtensionId', 'storagePath', 'poolSize'], (result) => {
+      chrome.storage.sync.get(['storagePath', 'poolSize'], (result) => {
         sendResponse(result);
       });
       return true;
+    }
+
+    case 'get_bridge_status': {
+      sendResponse({
+        connected: client.isConnected,
+        port: 8084,
+      });
+      return false;
     }
 
     default:
@@ -146,14 +86,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 });
 
-// Monitor tabs for claude.ai - warm the pool when detected
+// Warm pool when a claude.ai chat tab is detected
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (
     changeInfo.status === 'complete' &&
     tab.url?.match(/^https:\/\/claude\.ai\/chat\//)
   ) {
     console.log(`${LOG} Claude chat detected, warming agent pool`);
-    sendToBridgeFireAndForget({ type: 'warm_pool' });
+    if (client.isConnected) {
+      client.send({ type: 'warm_pool' });
+    }
   }
 });
 
