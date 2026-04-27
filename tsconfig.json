@@ -13,6 +13,6 @@
     "outDir": "dist",
     "rootDir": "."
   },
-  "include": ["bridge/src/**/*", "extensions/*/src/**/*", "lib/**/*"],
+  "include": ["conduit/src/**/*", "extensions/*/src/**/*", "lib/**/*"],
   "exclude": ["node_modules", "dist"]
 }

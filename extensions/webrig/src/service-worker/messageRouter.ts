@@ -19,7 +19,7 @@ export function setupMessageRouter(): void {
           sendResponse({ success: true });
           break;
 
-        case 'RECONNECT_BRIDGE':
+        case 'RECONNECT_CONDUIT':
           void (async () => {
             closeWebSocketBridge();
             reinitWebSocketBridge();

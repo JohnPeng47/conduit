@@ -1,13 +1,13 @@
 {
-  "name": "claude-annotation",
+  "name": "claude-conduit",
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev:bridge": "vite build --watch --config vite.config.bridge.ts",
+    "dev:conduit": "vite build --watch --config vite.config.conduit.ts",
     "dev:extension": "vite build --watch --config vite.config.extension.ts",
     "dev:webrig": "vite build --watch --config vite.config.webrig.ts",
-    "build": "npm run build:bridge && npm run build:extension && npm run build:webrig",
-    "build:bridge": "vite build --config vite.config.bridge.ts",
+    "build": "npm run build:conduit && npm run build:extension && npm run build:webrig",
+    "build:conduit": "vite build --config vite.config.conduit.ts",
     "build:extension": "vite build --config vite.config.extension.ts",
     "build:webrig": "vite build --config vite.config.webrig.ts"
   },

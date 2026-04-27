@@ -50,7 +50,7 @@ export enum StorageKey {
   MCP_CONNECTED = 'mcpConnected',
 
   // ── WebSocket Bridge ─────────────────────────────────────────────
-  BRIDGE_PEER_CONNECTED = 'bridgePeerConnected',
+  CONDUIT_PEER_CONNECTED = 'conduitPeerConnected',
 }
 
 /**
@@ -80,5 +80,5 @@ export interface StorageKeyTypeMap {
   [StorageKey.DISMISSED_TAB_GROUPS]: string[];
   [StorageKey.MCP_TAB_GROUP_ID]: number;
   [StorageKey.MCP_CONNECTED]: boolean;
-  [StorageKey.BRIDGE_PEER_CONNECTED]: boolean;
+  [StorageKey.CONDUIT_PEER_CONNECTED]: boolean;
 }

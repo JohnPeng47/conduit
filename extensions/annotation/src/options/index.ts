@@ -34,7 +34,7 @@ function checkConnection(): void {
   const dot = $('connDot');
   const label = $('connLabel');
 
-  chrome.runtime.sendMessage({ type: 'get_bridge_status' }, (response) => {
+  chrome.runtime.sendMessage({ type: 'get_conduit_status' }, (response) => {
     if (chrome.runtime.lastError || !response) {
       dot.className = 'dot err';
       label.textContent = 'Service worker unavailable';

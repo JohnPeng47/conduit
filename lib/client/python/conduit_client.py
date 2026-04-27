@@ -1,17 +1,17 @@
 """
 Bridge WebSocket Client (Python)
 
-Generic agent/CLI client for connecting to the bridge relay.
+Generic agent/CLI client for connecting to the conduit relay.
 Sends tool calls to browser extensions and receives results.
 Can also send arbitrary JSON messages that the host forwards
 to the appropriate extension.
 
 Usage:
     import asyncio
-    from bridge_client import BridgeClient
+    from conduit_client import ConduitClient
 
     async def main():
-        client = BridgeClient(name="my-agent")
+        client = ConduitClient(name="my-agent")
         await client.connect()
 
         # Call a browser tool (routed to the extension that registered it)
@@ -45,8 +45,8 @@ DEFAULT_PORT = 8084
 
 
 @dataclass
-class BridgeClient:
-    """Generic WebSocket client for connecting to the bridge relay as an agent."""
+class ConduitClient:
+    """Generic WebSocket client for connecting to the conduit relay as an agent."""
 
     name: str
     host: str = DEFAULT_HOST
@@ -67,7 +67,7 @@ class BridgeClient:
         return self._ws is not None and self._ws.open
 
     async def connect(self):
-        """Connect to the bridge relay and identify as an agent."""
+        """Connect to the conduit relay and identify as an agent."""
         self._closed = False
         self._ws = await websockets.connect(self.url)
         await self._send({"type": "agent_connected", "name": self.name})
@@ -171,7 +171,7 @@ class BridgeClient:
                         if asyncio.iscoroutine(result):
                             await result
                     except Exception as e:
-                        print(f"[BridgeClient] Handler error: {e}")
+                        print(f"[ConduitClient] Handler error: {e}")
 
         except websockets.exceptions.ConnectionClosed:
             pass

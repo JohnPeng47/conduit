@@ -1,6 +1,6 @@
-# Browser Control via WebSocket Bridge
+# Browser Control via WebSocket Conduit
 
-You have access to a Chrome browser via the Claude browser extension's WebSocket bridge. Use the helper script `~/.claude/commands/browser-ws-client.py` to interact with it.
+You have access to a Chrome browser via the Claude browser extension's WebSocket Conduit. Use the helper script `~/.claude/commands/browser-ws-client.py` to interact with it.
 
 ## IMPORTANT: First Call in Session
 

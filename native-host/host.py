@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Claude Annotation Bridge - Native Messaging Host + WebSocket Server.
+Claude Conduit - Native Messaging Host + WebSocket Server.
 
 When launched by Chrome via native messaging, this script:
   1. Starts a WebSocket server on localhost
@@ -30,7 +30,10 @@ import websockets
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8084
 
-logger = logging.getLogger("claude-bridge")
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJECT_DIR = os.path.dirname(SCRIPT_DIR)
+
+logger = logging.getLogger("claude-conduit")
 
 
 # -- Native Messaging I/O (length-prefixed JSON over stdin/stdout) --
@@ -55,6 +58,34 @@ def native_write(msg: dict):
     sys.stdout.buffer.flush()
 
 
+def install_claude_skills():
+    """Install browser skill files into ~/.claude/commands/ if not already present."""
+    import shutil
+
+    commands_dir = os.path.expanduser("~/.claude/commands")
+    skill_source = os.path.join(PROJECT_DIR, "extensions", "webrig", "commands")
+
+    if not os.path.isdir(skill_source):
+        logger.warning(f"Skill source not found: {skill_source}")
+        return False
+
+    os.makedirs(commands_dir, exist_ok=True)
+
+    installed = []
+    for filename in ("browser-ws-client.py", "browser.md"):
+        src = os.path.join(skill_source, filename)
+        dst = os.path.join(commands_dir, filename)
+        if not os.path.isfile(src):
+            continue
+        # Always overwrite to keep in sync with repo
+        shutil.copy2(src, dst)
+        installed.append(filename)
+
+    if installed:
+        logger.info(f"Installed skills to {commands_dir}: {installed}")
+    return True
+
+
 def native_messaging_loop(shutdown_event: threading.Event):
     """Read from Chrome's native messaging stdin in a background thread."""
     try:
@@ -73,9 +104,13 @@ def native_messaging_loop(shutdown_event: threading.Event):
                     "ws_port": DEFAULT_PORT,
                     "status": "running",
                 })
-            elif msg_type == "bridge_connected":
-                logger.info(f"Bridge extension connected: {msg.get('name', 'unknown')}")
+            elif msg_type == "conduit_connected":
+                logger.info(f"Conduit extension connected: {msg.get('name', 'unknown')}")
+                install_claude_skills()
                 native_write({"type": "ready", "ws_port": DEFAULT_PORT})
+            elif msg_type == "install_skills":
+                success = install_claude_skills()
+                native_write({"type": "skills_installed", "success": success})
             else:
                 logger.debug(f"Native message: {msg_type}")
     except Exception as e:
@@ -242,7 +277,7 @@ class ClientConnection:
     agent_id: str | None = None
 
 
-class BridgeServer:
+class ConduitServer:
     def __init__(self, host: str, port: int, agent_pool: AgentPool):
         self.host = host
         self.port = port
@@ -421,17 +456,17 @@ def get_app_dir() -> str:
     system = platform.system()
     if system == "Windows":
         base = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
-        return os.path.join(base, ".claude-bridge")
+        return os.path.join(base, ".conduit")
     elif system == "Darwin":
-        return os.path.expanduser("~/Library/Application Support/.claude-bridge")
+        return os.path.expanduser("~/Library/Application Support/.conduit")
     else:
-        return os.path.expanduser("~/.local/share/.claude-bridge")
+        return os.path.expanduser("~/.local/share/.conduit")
 
 
 # -- Entry point --
 
 def main():
-    parser = argparse.ArgumentParser(description="Claude Annotation Bridge Host")
+    parser = argparse.ArgumentParser(description="Claude Conduit Host")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--host", default=HOST)
     parser.add_argument("--pool-size", type=int, default=3)
@@ -463,7 +498,7 @@ def main():
         storage_root=args.storage_root,
     )
 
-    server = BridgeServer(args.host, args.port, agent_pool)
+    server = ConduitServer(args.host, args.port, agent_pool)
     shutdown_event = threading.Event()
 
     if native_mode:

@@ -2,7 +2,7 @@
  * Bridge Agent Client (TypeScript/JS)
  *
  * For non-extension clients: CLI tools, agents, scripts.
- * Connects to the bridge relay and can:
+ * Connects to the conduit relay and can:
  *   - Call tools on connected browser extensions
  *   - Send arbitrary messages (forwarded by host to target extension)
  *   - Receive responses
@@ -31,15 +31,15 @@ const MAX_DELAY_MS = 15_000;
 const BACKOFF_FACTOR = 1.5;
 
 /**
- * WebSocket client for connecting to the bridge relay as an agent.
+ * WebSocket client for connecting to the conduit relay as an agent.
  *
  * Usage:
- *   const client = new BridgeAgentClient({ name: 'my-agent' });
+ *   const client = new ConduitAgentClient({ name: 'my-agent' });
  *   client.onMessage('tool_result', (msg) => console.log(msg));
  *   client.connect();
  *   client.send({ type: 'tool_call', tool: 'screenshot', args: {}, tool_use_id: '123' });
  */
-export class BridgeAgentClient {
+export class ConduitAgentClient {
   private ws: WebSocket | null = null;
   private config: Required<AgentClientConfig>;
   private reconnectAttempts = 0;

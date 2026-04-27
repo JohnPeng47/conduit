@@ -1,9 +1,9 @@
 /**
- * Bridge Status Popup - displays host status, clients, and message log.
+ * Conduit Status Popup - displays host status, clients, and message log.
  * Polls the service worker every 2 seconds for updates.
  */
 
-interface BridgeStatus {
+interface ConduitStatus {
   connected: boolean;
   confirmed: boolean;
   wsPort: number | null;
@@ -61,7 +61,7 @@ function formatAgo(ts: number): string {
 }
 
 function updateStatus(data: {
-  bridge: BridgeStatus;
+  bridge: ConduitStatus;
   clients: ClientInfo[];
   messages: MessageEntry[];
 }) {

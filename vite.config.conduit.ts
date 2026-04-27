@@ -6,27 +6,27 @@ function copyStaticFiles(): Plugin {
   return {
     name: 'copy-static',
     closeBundle() {
-      const outDir = resolve(__dirname, 'dist/bridge');
+      const outDir = resolve(__dirname, 'dist/conduit');
 
       copyFileSync(
-        resolve(__dirname, 'bridge/manifest.json'),
+        resolve(__dirname, 'conduit/manifest.json'),
         resolve(outDir, 'manifest.json'),
       );
 
       const popupDir = resolve(outDir, 'popup');
       if (!existsSync(popupDir)) mkdirSync(popupDir, { recursive: true });
       copyFileSync(
-        resolve(__dirname, 'bridge/src/popup/status.html'),
+        resolve(__dirname, 'conduit/src/popup/status.html'),
         resolve(popupDir, 'status.html'),
       );
       copyFileSync(
-        resolve(__dirname, 'bridge/src/popup/status.css'),
+        resolve(__dirname, 'conduit/src/popup/status.css'),
         resolve(popupDir, 'status.css'),
       );
 
       // Copy icon
       copyFileSync(
-        resolve(__dirname, 'bridge/assets/icon-128.png'),
+        resolve(__dirname, 'conduit/assets/icon-128.png'),
         resolve(outDir, 'icon-128.png'),
       );
     },
@@ -35,12 +35,12 @@ function copyStaticFiles(): Plugin {
 
 export default defineConfig({
   build: {
-    outDir: 'dist/bridge',
+    outDir: 'dist/conduit',
     emptyOutDir: true,
     rollupOptions: {
       input: {
-        'service-worker': resolve(__dirname, 'bridge/src/service-worker/index.ts'),
-        'popup/status': resolve(__dirname, 'bridge/src/popup/status.ts'),
+        'service-worker': resolve(__dirname, 'conduit/src/service-worker/index.ts'),
+        'popup/status': resolve(__dirname, 'conduit/src/popup/status.ts'),
       },
       output: {
         entryFileNames: '[name].js',

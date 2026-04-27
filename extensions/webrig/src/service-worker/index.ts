@@ -2,7 +2,7 @@
  * WebRig Browser Extension — Headless Service Worker Entry Point
  *
  * Connects directly to ws://localhost:8084 for agent communication
- * via the shared bridge extension client library.
+ * via the shared conduit extension client library.
  */
 
 // -- Log Capture (must be first -- patches console before anything logs) --

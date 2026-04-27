@@ -2,7 +2,7 @@
 
 ## Architecture
 
-The system consists of a shared WebSocket relay (`host.py`) bound to `127.0.0.1:8084` and multiple Chrome extensions that connect to it. A single Bridge extension manages the lifecycle of the relay via Chrome's native messaging API. Client extensions (WebRig, Annotation, etc.) connect directly to the relay over WebSocket.
+The system consists of a shared WebSocket relay (`host.py`) bound to `127.0.0.1:8084` and multiple Chrome extensions that connect to it. A single Conduit extension manages the lifecycle of the relay via Chrome's native messaging API. Client extensions (WebRig, Annotation, etc.) connect directly to the relay over WebSocket.
 
 ## Trust Boundary
 
@@ -10,7 +10,7 @@ The trust boundary is the local machine. The WebSocket server binds exclusively 
 
 ## Client Impersonation
 
-**Client impersonation between extensions sharing the bridge is not preventable within this security model.** This is a fundamental consequence of Chrome's extension security architecture:
+**Client impersonation between extensions sharing the conduit is not preventable within this security model.** This is a fundamental consequence of Chrome's extension security architecture:
 
 - Chrome extensions with `nativeMessaging` permission can execute arbitrary host processes, which can read any file accessible to the user.
 - The WebSocket relay listens on a well-known localhost port, connectable by any local process.
@@ -24,14 +24,14 @@ Therefore, a malicious extension installed in the same browser profile could:
 
 ## Effective Permission Level
 
-**The effective permission level of all extensions using the bridge should be assumed to be that of the extension with the highest privilege level installed.**
+**The effective permission level of all extensions using the conduit should be assumed to be that of the extension with the highest privilege level installed.**
 
-For example, if WebRig (which has `debugger`, `<all_urls>`, and `scripting` permissions) and Annotation (which has only `storage` and `activeTab`) both connect through the bridge, a compromised or malicious extension could impersonate WebRig and gain access to its full tool set (arbitrary JavaScript execution, screenshots, DOM access on all pages, etc.).
+For example, if WebRig (which has `debugger`, `<all_urls>`, and `scripting` permissions) and Annotation (which has only `storage` and `activeTab`) both connect through the conduit, a compromised or malicious extension could impersonate WebRig and gain access to its full tool set (arbitrary JavaScript execution, screenshots, DOM access on all pages, etc.).
 
 This means:
 - Installing a high-privilege extension like WebRig elevates the attack surface for all extensions sharing the relay.
 - Users should only install bridge client extensions that they trust to the same degree as the most privileged extension in the set.
-- The bridge does not provide privilege separation between client extensions.
+- The conduit does not provide privilege separation between client extensions.
 
 ## Mitigations In Place
 
@@ -47,7 +47,7 @@ This means:
 |--------|-----|
 | Malicious local process connecting to WS | Any localhost process can connect; no kernel-level caller identity |
 | Extension impersonating another extension | Filesystem-accessible tokens are readable via `nativeMessaging` |
-| Privilege escalation via bridge | All clients share the same relay; no process isolation between them |
+| Privilege escalation via conduit | All clients share the same relay; no process isolation between them |
 
 ## Comparison to Similar Systems
 

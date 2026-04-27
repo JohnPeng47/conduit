@@ -5,11 +5,11 @@
  * Handles queries from the content script and relays them to the agent pool.
  */
 
-import { BridgeExtensionClient } from '../../../../lib/extension/js/ws-client';
+import { ConduitExtensionClient } from '../../../../lib/extension/js/ws-client';
 
 const LOG = '[AnnotationSW]';
 
-const client = new BridgeExtensionClient({
+const client = new ConduitExtensionClient({
   name: 'annotation',
   capabilities: ['query_response', 'pool_warmed', 'chat_history', 'storage_root_set'],
 });
@@ -73,7 +73,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       return true;
     }
 
-    case 'get_bridge_status': {
+    case 'get_conduit_status': {
       sendResponse({
         connected: client.isConnected,
         port: 8084,

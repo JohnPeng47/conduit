@@ -1,7 +1,7 @@
 /**
  * Core Bridge Protocol Types
  *
- * ONLY contains types that are part of the generic bridge relay protocol.
+ * ONLY contains types that are part of the generic conduit relay protocol.
  * Extension-specific message types (queries, tab groups, chat history, etc.)
  * belong in each extension's own codebase — the bridge forwards them as
  * opaque JSON without parsing.

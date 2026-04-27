@@ -5,8 +5,8 @@
  * that manages an agent pool and WebSocket server.
  */
 
-const NATIVE_HOST_NAME = 'com.claude.annotation_bridge';
-const LOG = '[NativeBridge]';
+const NATIVE_HOST_NAME = 'com.claude.conduit';
+const LOG = '[NativeConduit]';
 
 const BASE_DELAY_MS = 1000;
 const MAX_DELAY_MS = 30_000;
@@ -19,7 +19,7 @@ const PERMANENT_ERROR_PATTERNS = [
   'access to the specified native messaging host is forbidden',
 ];
 
-export type BridgeStatus = {
+export type ConduitStatus = {
   connected: boolean;
   confirmed: boolean;
   wsPort: number | null;
@@ -30,7 +30,7 @@ export type BridgeStatus = {
 
 export type MessageHandler = (msg: Record<string, unknown>) => void;
 
-class NativeBridge {
+class NativeConduit {
   private port: chrome.runtime.Port | null = null;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -80,7 +80,7 @@ class NativeBridge {
     return this.port !== null && this.confirmed;
   }
 
-  getStatus(): BridgeStatus {
+  getStatus(): ConduitStatus {
     return {
       connected: this.isConnected,
       confirmed: this.confirmed,
@@ -142,7 +142,7 @@ class NativeBridge {
 
       // Send identification
       this.sendMessage({
-        type: 'bridge_connected',
+        type: 'conduit_connected',
         name: 'claude-annotation-bridge',
       });
     } catch (err) {
@@ -233,4 +233,4 @@ class NativeBridge {
   }
 }
 
-export const nativeBridge = new NativeBridge();
+export const nativeConduit = new NativeConduit();

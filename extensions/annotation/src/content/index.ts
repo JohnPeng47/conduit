@@ -8,7 +8,7 @@
 import { SelectionBubble } from './selection-bubble';
 import { AgentChatBox, type ChatBoxState } from './agent-chat-box';
 import { getChatId } from './chat-scraper';
-import { bridgeClient } from '../lib/bridge-client';
+import { conduitClient } from '../lib/conduit-client';
 
 const LOG = '[ClaudeAnnotation]';
 
@@ -58,8 +58,8 @@ function init(): void {
   selectionBubble = new SelectionBubble(shadowRoot, onAskClaude);
 
   // Warm the agent pool
-  bridgeClient.warmPool().catch(() => {
-    console.warn(`${LOG} Failed to warm agent pool (bridge may not be configured)`);
+  conduitClient.warmPool().catch(() => {
+    console.warn(`${LOG} Failed to warm agent pool (conduit may not be configured)`);
   });
 
   console.log(`${LOG} Ready`);

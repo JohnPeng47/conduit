@@ -9,7 +9,7 @@
  * Chat history is displayed as a scrollable agent/user conversation.
  */
 
-import { bridgeClient, type ChatHistoryEntry } from '../lib/bridge-client';
+import { conduitClient, type ChatHistoryEntry } from '../lib/conduit-client';
 import {
   scrapeMessagesUpToSelection,
   formatMessages,
@@ -327,7 +327,7 @@ export class AgentChatBox {
         context += `\n\n--- Previous annotation discussion ---\n${prevExchanges}`;
       }
 
-      const result = await bridgeClient.query(query, context, chatId);
+      const result = await conduitClient.query(query, context, chatId);
       this.addMessage('agent', result.response);
       this.setStatus('');
     } catch (err) {
@@ -375,7 +375,7 @@ export class AgentChatBox {
     if (!chatId) return;
 
     try {
-      const entries = await bridgeClient.getChatHistory(chatId);
+      const entries = await conduitClient.getChatHistory(chatId);
       for (const entry of entries) {
         this.addMessage('user', entry.query);
         this.addMessage('agent', entry.response);

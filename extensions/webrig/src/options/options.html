@@ -41,7 +41,7 @@
 </head>
 <body>
   <h1>WebRig (Headless)</h1>
-  <p class="subtitle">Browser automation via Claude Bridge relay</p>
+  <p class="subtitle">Browser automation via Claude Conduit relay</p>
   <div class="field">
     <label>Connection</label>
     <div class="connection-status">
@@ -51,7 +51,7 @@
     <div class="hint">Connects to ws://localhost:8084</div>
   </div>
   <script>
-    chrome.runtime.sendMessage({type: 'RECONNECT_BRIDGE'}, () => {});
+    chrome.runtime.sendMessage({type: 'RECONNECT_CONDUIT'}, () => {});
     setTimeout(() => {
       // Just show connected status based on service worker health
       const dot = document.getElementById('connDot');

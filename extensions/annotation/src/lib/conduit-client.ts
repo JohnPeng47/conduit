@@ -35,7 +35,7 @@ function sendToSW(message: Record<string, unknown>): Promise<Record<string, unkn
   });
 }
 
-export const bridgeClient = {
+export const conduitClient = {
   async warmPool(): Promise<void> {
     await sendToSW({ type: 'warm_pool' });
   },

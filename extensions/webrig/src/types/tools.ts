@@ -12,7 +12,7 @@ export interface ToolExecutionContext {
   tabId: number;
   tabGroupId?: number;
   clientId?: string;
-  source: 'bridge';
+  source: 'conduit';
 }
 
 // ── Tool result ───────────────────────────────────────────────────

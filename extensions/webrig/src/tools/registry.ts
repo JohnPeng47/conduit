@@ -42,7 +42,7 @@ export interface ExecuteToolParams {
   tabId?: number;
   tabGroupId?: number;
   clientId?: string;
-  source: 'bridge';
+  source: 'conduit';
   toolUseId: string;
 }
 

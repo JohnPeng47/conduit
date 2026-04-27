@@ -1,7 +1,7 @@
 /**
- * Bridge Extension Client (for Chrome extension service workers)
+ * Conduit Extension Client (for Chrome extension service workers)
  *
- * Connects to the bridge relay and handles:
+ * Connects to the conduit relay and handles:
  *   - Registration (sends extension identity + capabilities on connect)
  *   - Heartbeat (auto-responds to ping)
  *   - Tool list auto-response (if tools are registered)
@@ -12,7 +12,7 @@
  * message formats — it just dispatches JSON by `type` field.
  *
  * Usage:
- *   const client = new BridgeExtensionClient({
+ *   const client = new ConduitExtensionClient({
  *     name: 'my-extension',
  *     capabilities: ['tool_call', 'my_custom_msg'],
  *     tools: [...],  // optional: Anthropic tool schemas
@@ -58,9 +58,9 @@ export type MessageHandler<T = Record<string, unknown>> = (msg: T) => void | Pro
 const BASE_DELAY_MS = 1000;
 const MAX_DELAY_MS = 15_000;
 const BACKOFF_FACTOR = 1.5;
-const LOG = '[BridgeExtClient]';
+const LOG = '[ConduitExtClient]';
 
-export class BridgeExtensionClient {
+export class ConduitExtensionClient {
   private ws: WebSocket | null = null;
   private config: Required<ExtensionClientConfig>;
   private reconnectAttempts = 0;

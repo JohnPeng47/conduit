@@ -1,17 +1,17 @@
 /**
- * Bridge Extension Service Worker
+ * Conduit Extension Service Worker
  *
  * Initializes the native messaging bridge and handles external messages
  * from client extensions, relaying them to the native host.
  */
 
-import { nativeBridge } from './native-bridge';
+import { nativeConduit } from './native-conduit';
 import { clientRegistry } from './client-registry';
 
-const LOG = '[BridgeSW]';
+const LOG = '[ConduitSW]';
 
 // Initialize native bridge on startup
-nativeBridge.connect();
+nativeConduit.connect();
 console.log(`${LOG} Bridge service worker started`);
 
 // Track pending requests: requestId -> { extensionId, sendResponse }
@@ -21,7 +21,7 @@ const pendingRequests = new Map<
 >();
 
 // Forward host responses to pending client requests
-nativeBridge.onMessage((msg) => {
+nativeConduit.onMessage((msg) => {
   const requestId = msg['request_id'] as string | undefined;
   if (requestId && pendingRequests.has(requestId)) {
     const pending = pendingRequests.get(requestId)!;
@@ -43,7 +43,7 @@ chrome.runtime.onMessageExternal.addListener(
       case 'register': {
         const name = (message['name'] as string) || extensionId;
         clientRegistry.registerClient(extensionId, name);
-        const status = nativeBridge.getStatus();
+        const status = nativeConduit.getStatus();
         sendResponse({
           type: 'registered',
           status: 'ok',
@@ -54,7 +54,7 @@ chrome.runtime.onMessageExternal.addListener(
       }
 
       case 'get_ws_port': {
-        const status = nativeBridge.getStatus();
+        const status = nativeConduit.getStatus();
         sendResponse({
           type: 'ws_port',
           port: status.wsPort,
@@ -64,17 +64,17 @@ chrome.runtime.onMessageExternal.addListener(
       }
 
       case 'restart_host': {
-        nativeBridge.close();
-        nativeBridge.connect();
+        nativeConduit.close();
+        nativeConduit.connect();
         sendResponse({ type: 'ok' });
         return false;
       }
 
-      case 'get_bridge_status': {
-        const status = nativeBridge.getStatus();
+      case 'get_conduit_status': {
+        const status = nativeConduit.getStatus();
         const snapshot = clientRegistry.getSnapshot();
         sendResponse({
-          type: 'bridge_status',
+          type: 'conduit_status',
           bridge: status,
           ...snapshot,
         });
@@ -89,7 +89,7 @@ chrome.runtime.onMessageExternal.addListener(
           return false;
         }
 
-        if (!nativeBridge.isConnected) {
+        if (!nativeConduit.isConnected) {
           sendResponse({ type: 'error', message: 'Native host not connected' });
           return false;
         }
@@ -102,7 +102,7 @@ chrome.runtime.onMessageExternal.addListener(
           resolve: sendResponse,
         });
 
-        nativeBridge.sendMessage({ ...payload, request_id: requestId });
+        nativeConduit.sendMessage({ ...payload, request_id: requestId });
 
         // Timeout after 30s
         setTimeout(() => {
@@ -123,13 +123,13 @@ chrome.runtime.onMessageExternal.addListener(
           return false;
         }
 
-        if (!nativeBridge.isConnected) {
+        if (!nativeConduit.isConnected) {
           sendResponse({ type: 'error', message: 'Native host not connected' });
           return false;
         }
 
         clientRegistry.recordMessage(extensionId, 'client->host', payload);
-        nativeBridge.sendMessage(payload);
+        nativeConduit.sendMessage(payload);
         sendResponse({ type: 'ok' });
         return false;
       }
@@ -148,7 +148,7 @@ chrome.runtime.onMessage.addListener(
     const type = message['type'] as string;
 
     if (type === 'get_status') {
-      const status = nativeBridge.getStatus();
+      const status = nativeConduit.getStatus();
       const snapshot = clientRegistry.getSnapshot();
       sendResponse({
         type: 'status',
@@ -159,8 +159,8 @@ chrome.runtime.onMessage.addListener(
     }
 
     if (type === 'reconnect') {
-      nativeBridge.close();
-      nativeBridge.connect();
+      nativeConduit.close();
+      nativeConduit.connect();
       sendResponse({ type: 'ok' });
       return false;
     }

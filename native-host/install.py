@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Installer for the Claude Annotation Bridge native messaging host.
+Installer for the Claude Conduit native messaging host.
 
 Usage:
     python install.py              # full install
@@ -17,7 +17,7 @@ import shutil
 import subprocess
 import sys
 
-HOST_NAME = "com.claude.annotation_bridge"
+HOST_NAME = "com.claude.conduit"
 SYSTEM = platform.system()
 
 
@@ -35,7 +35,7 @@ WSL = is_wsl()
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(SCRIPT_DIR)
 HOST_SCRIPT = os.path.join(SCRIPT_DIR, "host.py")
-BRIDGE_DIST = os.path.join(PROJECT_DIR, "dist", "bridge")
+CONDUIT_DIST = os.path.join(PROJECT_DIR, "dist", "conduit")
 
 
 def find_win_exe(name: str) -> str:
@@ -71,16 +71,16 @@ def get_windows_env(var: str) -> str:
 def get_app_dir() -> str:
     if SYSTEM == "Windows":
         base = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
-        return os.path.join(base, ".claude-bridge")
+        return os.path.join(base, ".conduit")
     elif WSL:
         # Put app data on the Windows side so Chrome can read it
         local_app_data = get_windows_env("LOCALAPPDATA")
         wsl_path = win_to_wsl(local_app_data)
-        return os.path.join(wsl_path, ".claude-bridge")
+        return os.path.join(wsl_path, ".conduit")
     elif SYSTEM == "Darwin":
-        return os.path.expanduser("~/Library/Application Support/.claude-bridge")
+        return os.path.expanduser("~/Library/Application Support/.conduit")
     else:
-        return os.path.expanduser("~/.local/share/.claude-bridge")
+        return os.path.expanduser("~/.local/share/.conduit")
 
 
 APP_DIR = get_app_dir()
@@ -203,10 +203,10 @@ def build_extension() -> bool:
         error("Build failed")
         return False
 
-    if os.path.isdir(BRIDGE_DIST):
-        info(f"Build output: {BRIDGE_DIST}")
+    if os.path.isdir(CONDUIT_DIST):
+        info(f"Build output: {CONDUIT_DIST}")
     else:
-        error("dist/bridge not found after build")
+        error("dist/conduit not found after build")
         return False
 
     return True
@@ -303,7 +303,7 @@ def detect_extension(profile: dict, ext_name: str) -> str | None:
 
 def setup_profile(profile: dict) -> str | None:
     # Show the Windows-accessible path if on WSL
-    dist_display = wsl_to_win(BRIDGE_DIST) if WSL else BRIDGE_DIST
+    dist_display = wsl_to_win(CONDUIT_DIST) if WSL else CONDUIT_DIST
     print(f"\n  Profile: {profile['name']}")
     print(f"  1. Open Chrome with this profile")
     print(f"  2. Go to chrome://extensions")
@@ -319,7 +319,7 @@ def setup_profile(profile: dict) -> str | None:
 
     import time
     for i in range(6):
-        ext_id = detect_extension(profile, "Claude Bridge Relay")
+        ext_id = detect_extension(profile, "Claude Conduit")
         if ext_id:
             info(f"Extension detected: {ext_id}")
             return ext_id
@@ -357,7 +357,7 @@ def _debug_extensions(profile: dict):
             continue
 
         # Check if this looks like our dist path
-        if "claude-annotation" in ext_path.lower() or "bridge" in ext_path.lower():
+        if "claude-annotation" in ext_path.lower() or "conduit" in ext_path.lower():
             info(f"  Candidate: {ext_id}")
             info(f"    path: {ext_path}")
 
@@ -443,7 +443,7 @@ def register_native_host(extension_ids: list[str]):
     manifest_path = os.path.join(APP_DIR, f"{HOST_NAME}.json")
     manifest = {
         "name": HOST_NAME,
-        "description": "Claude Annotation Bridge native messaging host",
+        "description": "Claude Conduit native messaging host",
         "path": host_win_path if host_win_path else host_path,
         "type": "stdio",
         "allowed_origins": origins,
@@ -495,7 +495,7 @@ def register_native_host(extension_ids: list[str]):
 # -- Main --
 
 def main():
-    print(f"\n  Claude Annotation Bridge Installer")
+    print(f"\n  Claude Conduit Installer")
     platform_label = f"WSL ({SYSTEM})" if WSL else SYSTEM
     print(f"  Platform: {platform_label} ({platform.machine()})")
     print(f"  Project:  {PROJECT_DIR}")
@@ -517,8 +517,8 @@ def main():
             sys.exit(1)
     else:
         info("Skipping build")
-        if not os.path.isdir(BRIDGE_DIST):
-            error("dist/bridge not found. Run without --skip-build first.")
+        if not os.path.isdir(CONDUIT_DIST):
+            error("dist/conduit not found. Run without --skip-build first.")
             sys.exit(1)
 
     install_python_deps()
@@ -558,7 +558,7 @@ def main():
     register_native_host(extension_ids)
 
     header("Installation complete")
-    print("  Restart Chrome to activate the bridge.")
+    print("  Restart Chrome to activate the conduit.")
     print()
 
     # Show paths for loading other extensions
@@ -575,7 +575,7 @@ def main():
     print(f"    Annotation: {ext_display}")
     print(f"    WebRig:     {wr_display}")
     print()
-    print("  Then set the Bridge Extension ID in each extension's options page.")
+    print("  Then set the Conduit Extension ID in each extension's options page.")
     print(f"  Logs: {APP_DIR}\n")
 
 

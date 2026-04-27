@@ -1,18 +1,18 @@
 /**
  * WebRig WebSocket Bridge
  *
- * Connects to the bridge relay via the shared BridgeExtensionClient.
+ * Connects to the conduit relay via the shared ConduitExtensionClient.
  * Registers browser automation tools and handles inbound tool calls.
  */
 
-import { BridgeExtensionClient } from '../../../../lib/extension/js/ws-client';
+import { ConduitExtensionClient } from '../../../../lib/extension/js/ws-client';
 import type { ToolCallMessage } from '../../../../lib/client/js/types';
 import { toolRegistry } from '../tools/registry';
 import { tabManager } from './tabManager';
 
 const LOG = '[WebRigBridge]';
 
-const client = new BridgeExtensionClient({
+const client = new ConduitExtensionClient({
   name: 'webrig',
   capabilities: ['tool_call', 'list_tools', 'list_tab_groups'],
   tools: toolRegistry.getAllSchemas(),
@@ -39,7 +39,7 @@ client.onMessage<ToolCallMessage>('tool_call', async (msg) => {
       toolName,
       args,
       tabId,
-      source: 'bridge',
+      source: 'conduit',
       toolUseId,
     });
 

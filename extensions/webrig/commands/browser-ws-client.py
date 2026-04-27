@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-CLI client for the Claude browser extension WebSocket bridge.
+CLI client for the Claude browser extension WebSocket Conduit.
 
 Usage:
     python browser-ws-client.py list-browsers
@@ -32,7 +32,7 @@ def get_ws_host():
 
 
 def get_ws_port():
-    """Read the actual server port from the .claude-bridge/port file, fall back to default."""
+    """Read the actual server port from the .conduit/port file, fall back to default."""
     port_file = os.path.join(get_app_dir(), 'port')
     try:
         with open(port_file) as f:
@@ -44,15 +44,15 @@ def get_ws_port():
 # ── App data directory ────────────────────────────────────────────
 
 def get_app_dir():
-    """Get the .claude-bridge app data directory (matches host.py logic)."""
+    """Get the .conduit app data directory (matches host.py logic)."""
     system = platform.system()
     if system == 'Windows':
         base = os.environ.get('LOCALAPPDATA', os.path.expanduser('~'))
-        return os.path.join(base, '.claude-bridge')
+        return os.path.join(base, '.conduit')
     elif system == 'Darwin':
-        return os.path.expanduser('~/Library/Application Support/.claude-bridge')
+        return os.path.expanduser('~/Library/Application Support/.conduit')
     else:
-        return os.path.expanduser('~/.local/share/.claude-bridge')
+        return os.path.expanduser('~/.local/share/.conduit')
 
 
 # ── Session state helpers ────────────────────────────────────────
