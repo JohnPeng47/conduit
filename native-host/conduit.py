@@ -452,8 +452,17 @@ class ConduitServer:
                 await self.agent_pool.release(agent.id)
 
         elif method == "get_status":
+            connected = [
+                {"name": c.name or "unnamed", "is_extension": c.is_extension}
+                for c in self.clients.values()
+                if c.name  # skip unnamed/unregistered
+            ]
             await self._respond(client_id, extension, env_id, method,
-                                result={"pool": self.agent_pool.get_status(), "clients": len(self.clients)})
+                                result={
+                                    "pool": self.agent_pool.get_status(),
+                                    "clients": len(self.clients),
+                                    "connected": connected,
+                                })
 
         elif method == "set_storage_root":
             path = params.get("path", "")

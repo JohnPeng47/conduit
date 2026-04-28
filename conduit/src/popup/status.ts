@@ -34,9 +34,10 @@ function formatUptime(since: number | null): string {
 
 function updateStatus(data: {
   bridge: ConduitStatus;
-  connections: ConnectionInfo[];
+  connections?: ConnectionInfo[];
 }) {
-  const { bridge, connections } = data;
+  const { bridge } = data;
+  const connections = data.connections || [];
   const indicator = $('statusIndicator');
   const label = $('statusLabel');
 

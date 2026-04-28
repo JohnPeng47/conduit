@@ -32,9 +32,11 @@ chrome.runtime.onMessage.addListener(
       }
 
       // Request status from conduit.py via native messaging
-      const handler = nativeConduit.onMessage((msg) => {
-        if (msg['type'] === 'status') {
-          handler(); // unsubscribe
+      let responded = false;
+      const unsub = nativeConduit.onMessage((msg) => {
+        if (msg['type'] === 'status' && !responded) {
+          responded = true;
+          unsub();
           sendResponse({
             type: 'status',
             bridge: nativeConduit.getStatus(),
@@ -47,12 +49,15 @@ chrome.runtime.onMessage.addListener(
 
       // Timeout fallback
       setTimeout(() => {
-        handler(); // unsubscribe
-        sendResponse({
-          type: 'status',
-          bridge: nativeConduit.getStatus(),
-          connections: [],
-        });
+        if (!responded) {
+          responded = true;
+          unsub();
+          sendResponse({
+            type: 'status',
+            bridge: nativeConduit.getStatus(),
+            connections: [],
+          });
+        }
       }, 2000);
 
       return true; // async response
