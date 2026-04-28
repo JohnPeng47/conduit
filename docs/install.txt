@@ -1,0 +1,103 @@
+```diagram
+                           Installation Flow
+
+
+  Prerequisites: Chrome, Node.js, Python 3 + websockets, Claude CLI
+
+
+  Step 1: Build
+  ═════════════
+
+  $ npm run build
+
+    ├─ build:conduit   → dist/conduit/     (native messaging launcher)
+    ├─ build:extension → dist/extension/   (annotation, claude.ai)
+    └─ build:webrig    → dist/webrig/      (browser tools, 40 tools)
+
+
+  Step 2: Install Native Host
+  ═══════════════════════════
+
+  $ python3 native-host/install.py
+
+  ┌─────────────────────────────────────────────────────────────┐
+  │  install.py                                                 │
+  │                                                             │
+  │  1. Detect WSL / Windows / macOS / Linux                    │
+  │  2. npm run build (unless --skip-build)                     │
+  │  3. pip install websockets                                  │
+  │  4. Enumerate Chrome profiles                               │
+  │     (on WSL: cmd.exe %LOCALAPPDATA% → wslpath)              │
+  │  5. User selects profile(s)                                 │
+  │  6. User loads dist/conduit in Chrome                       │
+  │  7. Detect extension ID from Secure Preferences             │
+  │  8. Register com.claude.conduit:                             │
+  │     ┌─────────────────────────────────────────────┐         │
+  │     │ Windows: Registry HKCU\...\com.claude.conduit│         │
+  │     │ WSL:     reg.exe + conduit.bat wrapper       │         │
+  │     │ macOS:   ~/Library/.../NativeMessagingHosts  │         │
+  │     │ Linux:   ~/.config/google-chrome/NMH/       │         │
+  │     └─────────────────────────────────────────────┘         │
+  │  9. Print paths for webrig + annotation extensions          │
+  └─────────────────────────────────────────────────────────────┘
+
+
+  Step 3: Load Extensions in Chrome
+  ═════════════════════════════════
+
+  chrome://extensions → Developer mode → Load unpacked:
+
+    dist/conduit      → Conduit (launches conduit.py)
+    dist/webrig       → WebRig (40 browser tools)
+    dist/extension    → Annotation (claude.ai annotator)
+
+
+  Automatic Skill Installation
+  ════════════════════════════
+
+  On every conduit.py launch (triggered by conduit extension):
+
+  conduit.py
+  ──────────
+    │
+    ├─ Scan extensions/*/conduit.json
+    │
+    │  extensions/webrig/conduit.json:
+    │  {
+    │    "name": "webrig",
+    │    "skills":   {"browser.md": "commands/browser.md"},
+    │    "commands": {"browser-ws-client.py": "commands/browser-ws-client.py"}
+    │  }
+    │
+    ├─ Copy to ~/.claude/commands/:
+    │    browser.md
+    │    browser-ws-client.py (chmod +x)
+    │
+    └─ Log: "Installed 2 skill(s)"
+
+
+  WSL .bat Wrapper (Windows Chrome → WSL Python)
+  ═══════════════════════════════════════════════
+
+  Chrome (Windows) → conduit.bat → wsl.exe -d Ubuntu -- python3 conduit.py
+
+  conduit.bat contents:
+  ┌─────────────────────────────────────────────────────────┐
+  │  @echo off                                              │
+  │  wsl.exe -d Ubuntu -- /usr/bin/python3.11               │
+  │    /home/john/claude-annotation/native-host/conduit.py  │
+  │    %*                                                   │
+  └─────────────────────────────────────────────────────────┘
+
+
+  Rebuilding After Code Changes
+  ═════════════════════════════
+
+  Code change in:          Action needed:
+  ─────────────────        ──────────────
+  conduit/src/             npm run build:conduit → reload in Chrome
+  extensions/webrig/src/   npm run build:webrig → reload in Chrome
+  extensions/annotation/   npm run build:extension → reload in Chrome
+  native-host/conduit.py   Click "Reconnect" in conduit popup
+  extensions/*/commands/   Click "Reconnect" (re-installs skills)
+```

@@ -1,0 +1,8 @@
+# anchor-text                          code-ref                                                          label
+CONDUIT_PORT_LIST                      lib/types.ts:55-66                                                   Port list definition (source of truth)
+conduit.py                             native-host/conduit.py:37                                             Port list mirror in Python
+conduit_client.py                      lib/client/python/conduit_client.py:35-37                             Port list in Python client
+browser-ws-client.py                   extensions/webrig/commands/browser-ws-client.py:28-29                 Port list in CLI script
+ConduitExtensionClient                 lib/extension/js/ws-client.ts:41                                     Extension client with port scanning
+conduit-keepalive                      extensions/webrig/src/service-worker/index.ts:67                      Chrome alarm keepalive
+initWebSocketBridge                    extensions/webrig/src/service-worker/webSocketBridge.ts:110           WS connection init

@@ -1,0 +1,7 @@
+# anchor-text                          code-ref                                                          label
+install.py                             native-host/install.py:1                                              Install script entry point
+conduit.json                           extensions/webrig/conduit.json:1                                      WebRig manifest (skills + commands)
+install_all_skills                     native-host/conduit.py:66-117                                        Skill installer in conduit.py
+com.claude.conduit                     native-host/install.py:20                                             Native host name constant
+conduit.bat                            native-host/install.py:404-416                                       WSL .bat wrapper creation
+register_native_host                   native-host/install.py:425                                            Native host registration function
