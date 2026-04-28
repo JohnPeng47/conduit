@@ -3,3 +3,4 @@ dist/
 *.map
 __pycache__/
 *.pyc
+.claude/skills/
