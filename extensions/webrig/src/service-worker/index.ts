@@ -36,14 +36,11 @@ import { setupDeepLinks } from './deepLinks';
 // -- Message Router --
 import { setupMessageRouter } from './messageRouter';
 
-// -- Lifecycle: Install --
+// -- Common init (called on install, startup, and keepalive wake) --
 
-chrome.runtime.onInstalled.addListener(async (details) => {
-  console.log('[ServiceWorker] Installed:', details.reason);
-
+function initAll(): void {
   setupMessageRouter();
   setupAlarmListener();
-  await setupUserAgentRule();
 
   setupDeepLinks(async () => {
     closeWebSocketBridge();
@@ -51,29 +48,45 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   });
 
   tabManager.initialize();
-  initWebSocketBridge();
 
+  // Connect/reconnect to conduit if not already connected
+  if (!webSocketBridge.isConnected) {
+    initWebSocketBridge();
+  }
+}
+
+// -- Lifecycle: Install --
+
+chrome.runtime.onInstalled.addListener(async (details) => {
+  console.log('[ServiceWorker] Installed:', details.reason);
+  await setupUserAgentRule();
+  initAll();
   await registerAllAlarms();
+
+  // Set up keepalive alarm (fires every 25s to prevent SW suspension)
+  chrome.alarms.create('conduit-keepalive', { periodInMinutes: 25 / 60 });
 });
 
 // -- Lifecycle: Startup --
 
 chrome.runtime.onStartup.addListener(async () => {
   console.log('[ServiceWorker] Startup');
-
-  setupMessageRouter();
-  setupAlarmListener();
   await setupUserAgentRule();
-
-  setupDeepLinks(async () => {
-    closeWebSocketBridge();
-    initWebSocketBridge();
-  });
-
-  tabManager.initialize();
-  initWebSocketBridge();
-
+  initAll();
   await registerAllAlarms();
+
+  chrome.alarms.create('conduit-keepalive', { periodInMinutes: 25 / 60 });
+});
+
+// -- Keepalive alarm: reconnect WS if service worker was suspended --
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === 'conduit-keepalive') {
+    if (!webSocketBridge.isConnected) {
+      console.log('[ServiceWorker] Keepalive: reconnecting to conduit');
+      initWebSocketBridge();
+    }
+  }
 });
 
 // -- Action click (headless: just log) --
