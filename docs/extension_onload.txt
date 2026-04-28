@@ -1,0 +1,113 @@
+```diagram
+                    Extension Onload + Registration Flow
+                    (WebRig as illustrative example)
+
+
+  Phase 1: Conduit Boot
+  ═════════════════════
+
+  Chrome                Conduit Extension          conduit.py
+  ──────                ─────────────────          ──────────
+    │                         │                         │
+    │  onInstalled            │                         │
+    ├────────────────────────►│                         │
+    │                         │                         │
+    │                         │  connectNative           │
+    │                         │  ('com.claude.conduit')  │
+    │                         ├────────────────────────►│ Chrome launches
+    │                         │  [1]                    │ conduit.py via
+    │                         │                         │ native messaging
+    │                         │  {conduit_connected}    │
+    │                         ├────────────────────────►│
+    │                         │  [2]                    │
+    │                         │                         │
+    │                         │                         ├─ install_all_skills
+    │                         │                         │  [3]
+    │                         │                         │  Read conduit.json
+    │                         │                         │  Copy to
+    │                         │                         │  ~/.claude/commands/
+    │                         │                         │
+    │                         │                         ├─ Start WS server
+    │                         │                         │  on :19840
+    │                         │                         │
+    │                         │  {ready, ws_port}       │
+    │                         │◄────────────────────────┤
+    │                         │  [4]                    │
+    │                         │                         │
+
+
+  Phase 2: WebRig Loads + Registers
+  ══════════════════════════════════
+
+  Chrome                WebRig Extension            conduit.py
+  ──────                ────────────────            ──────────
+    │                         │                         │
+    │  onInstalled            │                         │
+    ├────────────────────────►│                         │
+    │                         │                         │
+    │                         │  new ConduitExtension   │
+    │                         │  Client({name:'webrig'})│
+    │                         │  [5]                    │
+    │                         │                         │
+    │                         │  client.connect()       │
+    │                         │  initWebSocketBridge()  │
+    │                         │  [6]                    │
+    │                         │                         │
+    │                         │  WS open :19840         │
+    │                         │◄═══════════════════════►│
+    │                         │  [7]                    │
+    │                         │                         │
+    │                         │  {extension:"webrig",   │
+    │                         │   method:               │
+    │                         │   "extension_connected",│
+    │                         │   params:{name:"webrig"}}│
+    │                         ├────────────────────────►│
+    │                         │  [8]                    │
+    │                         │                         │
+    │                         │                         ├─ extensions["webrig"]
+    │                         │                         │  = client_id
+    │                         │                         │  [9]
+    │                         │                         │
+
+
+  Phase 3: Keepalive
+  ══════════════════
+
+  Chrome alarm            WebRig Extension            conduit.py
+  ────────────            ────────────────            ──────────
+    │                         │                         │
+    │  conduit-keepalive      │                         │
+    │  (every 25s)            │                         │
+    ├────────────────────────►│                         │
+    │                         │  if !connected          │
+    │                         │  → initWebSocketBridge  │
+    │                         │  → port scan            │
+    │                         │  → reconnect            │
+    │                         │◄═══════════════════════►│
+    │                         │  [10]                   │
+    │                         │                         │
+
+
+  Phase 4: CLI Agent Calls Tool
+  ═════════════════════════════
+
+  browser-ws-client.py        conduit.py                WebRig Extension
+  ────────────────────        ──────────                ────────────────
+    │                              │                         │
+    │  agent_connected             │                         │
+    ├─────────────────────────────►│                         │
+    │                              │                         │
+    │  {ext:"webrig",              │                         │
+    │   method:"tool_call",        │                         │
+    │   params:{tool:"screenshot"}}│                         │
+    ├─────────────────────────────►│                         │
+    │                              │  route → webrig         │
+    │                              ├────────────────────────►│
+    │                              │                         │  Chrome API
+    │                              │                         │  screenshot
+    │                              │  {result:{content:...}} │
+    │                              │◄────────────────────────┤
+    │  {result:{content:...}}      │                         │
+    │◄─────────────────────────────┤                         │
+    │                              │                         │
+```

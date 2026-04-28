@@ -1,0 +1,12 @@
+# anchor-text                          code-ref                                                          label
+connectNative                          conduit/src/service-worker/native-conduit.ts:103                     chrome.runtime.connectNative call
+conduit_connected                      conduit/src/service-worker/native-conduit.ts:144-146                 Registration message to host
+install_all_skills                     native-host/conduit.py:66-117                                        Reads conduit.json, copies skills
+ready, ws_port                         native-host/conduit.py:145                                            Host reports WS port back
+ConduitExtensionClient                 lib/extension/js/ws-client.ts:41                                     Shared WS client class
+initWebSocketBridge                    extensions/webrig/src/service-worker/webSocketBridge.ts:110-112       Starts WS connection
+extension_connected                    lib/extension/js/ws-client.ts:162-169                                 Registration envelope on WS open
+extensions["webrig"]                   native-host/conduit.py:372-376                                       Stores extension in routing map
+conduit-keepalive                      extensions/webrig/src/service-worker/index.ts:67                      Chrome alarm for reconnection
+browser-ws-client.py                   extensions/webrig/commands/browser-ws-client.py:1                     CLI agent entry point
+route_envelope                         native-host/conduit.py:360                                            Main message routing function

@@ -1,0 +1,18 @@
+# anchor-text                          code-ref                                                          label
+native-conduit                         conduit/src/service-worker/native-conduit.ts:1                       Native messaging lifecycle manager
+webSocketBridge                        extensions/webrig/src/service-worker/webSocketBridge.ts:1             WebRig WS connection to conduit
+ConduitExtClient                       lib/extension/js/ws-client.ts:41                                     Shared extension WS client class
+claude.ai/chat/*                       extensions/annotation/src/content/index.ts:1                         Annotation content script entry
+selection-bubble                       extensions/annotation/src/content/selection-bubble.ts:1               "Ask Claude" text selection bubble
+agent-chat-box                         extensions/annotation/src/content/agent-chat-box.ts:1                 AgentChatBox sidebar component
+conduit.py                             native-host/conduit.py:1                                              Main relay process
+native_messaging_loop                  native-host/conduit.py:120                                            Native messaging stdin reader
+ConduitServer                          native-host/conduit.py:330                                            WebSocket server class
+MessageLogger                          native-host/conduit.py:165                                            JSONL message logger
+route_envelope                         native-host/conduit.py:360                                            Envelope routing logic
+_handle_internal                       native-host/conduit.py:428                                            Internal method handler (pool, status)
+AgentPool                              native-host/conduit.py:202                                            Claude Code session pool
+install_all_skills                     native-host/conduit.py:66                                              conduit.json manifest skill installer
+browser-ws-client.py                   extensions/webrig/commands/browser-ws-client.py:1                     CLI tool for browser automation
+conduit_client.py                      lib/client/python/conduit_client.py:1                                 Python agent client library
+ConduitAgentClient                     lib/client/js/ws-client.ts:38                                         JS/TS agent client class

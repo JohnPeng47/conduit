@@ -1,0 +1,103 @@
+```diagram
+                         ConduitEnvelope Message Flow
+
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  ConduitEnvelope                                                │
+  │  {                                                              │
+  │    extension: "webrig",              ◄── routing target         │
+  │    id:        "550e8400-...",         ◄── request/response match │
+  │    ts:        1714200000000,         ◄── timestamp (ms)         │
+  │    method:    "tool_call",           ◄── RPC method name        │
+  │    params:    {tool: "screenshot"},  ◄── request only           │
+  │    result:    {content: "base64.."}, ◄── response only          │
+  │    error:     {code: 500, msg: ""}   ◄── error response only    │
+  │  }                                                              │
+  └─────────────────────────────────────────────────────────────────┘
+
+
+  Flow 1: Agent → Extension (tool call)
+  ═══════════════════════════════════════
+
+  browser-ws-client.py                conduit.py                    WebRig ext
+  ────────────────────                ──────────                    ──────────
+        │                                  │                            │
+        │  {ext:"webrig",                  │                            │
+        │   method:"tool_call",            │                            │
+        │   id:"abc", params:{...}}        │                            │
+        ├─────────────────────────────────►│                            │
+        │                                  │  route_envelope:           │
+        │                                  │  agents has sender ✓       │
+        │                                  │  extensions["webrig"] ✓    │
+        │                                  │  pending_requests["abc"]   │
+        │                                  │  = sender_id               │
+        │                                  ├───────────────────────────►│
+        │                                  │                            │
+        │                                  │  {ext:"webrig",            │
+        │                                  │   method:"tool_call",      │
+        │                                  │   id:"abc",                │
+        │                                  │   result:{content:"..."}}  │
+        │                                  │◄───────────────────────────┤
+        │                                  │  has result → route back   │
+        │                                  │  pending_requests["abc"]   │
+        │  {ext:"webrig",                  │  → sender_id               │
+        │   id:"abc",                      │                            │
+        │   result:{...}}                  │                            │
+        │◄─────────────────────────────────┤                            │
+        │                                  │                            │
+
+
+  Flow 2: Extension → Conduit Internal (query)
+  ═════════════════════════════════════════════
+
+  Annotation ext                      conduit.py
+  ──────────────                      ──────────
+        │                                  │
+        │  {ext:"annotation",              │
+        │   method:"query",                │
+        │   id:"xyz",                      │
+        │   params:{query:"...",           │
+        │           context:"..."}}        │
+        ├─────────────────────────────────►│
+        │                                  │  route_envelope:
+        │                                  │  sender is extension ✓
+        │                                  │  → _handle_internal
+        │                                  │  → AgentPool.execute_query
+        │                                  │  → Claude Code CLI
+        │                                  │
+        │  {ext:"annotation",              │
+        │   id:"xyz",                      │
+        │   method:"query",                │
+        │   result:{response:"..."}}       │
+        │◄─────────────────────────────────┤
+        │                                  │
+
+
+  Flow 3: Registration (not forwarded)
+  ════════════════════════════════════
+
+  Any client                          conduit.py
+  ──────────                          ──────────
+        │                                  │
+        │  {ext:"webrig",                  │
+        │   method:"extension_connected",  │
+        │   params:{name:"webrig"}}        │
+        ├─────────────────────────────────►│
+        │                                  │  extensions["webrig"]
+        │                                  │  = client_id
+        │                                  │  (no response)
+        │                                  │
+
+
+  Flow 4: Ping/Pong (relay-level)
+  ═══════════════════════════════
+
+  Any client                          conduit.py
+  ──────────                          ──────────
+        │                                  │
+        │  {method:"ping"}                 │
+        ├─────────────────────────────────►│
+        │                                  │  (handled at relay,
+        │  {method:"pong"}                 │   not forwarded)
+        │◄─────────────────────────────────┤
+        │                                  │
+```
