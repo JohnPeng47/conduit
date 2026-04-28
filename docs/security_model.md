@@ -30,7 +30,7 @@ For example, if WebRig (which has `debugger`, `<all_urls>`, and `scripting` perm
 
 This means:
 - Installing a high-privilege extension like WebRig elevates the attack surface for all extensions sharing the relay.
-- Users should only install bridge client extensions that they trust to the same degree as the most privileged extension in the set.
+- Users should only install conduit client extensions that they trust to the same degree as the most privileged extension in the set.
 - The conduit does not provide privilege separation between client extensions.
 
 ## Mitigations In Place

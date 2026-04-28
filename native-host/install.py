@@ -575,7 +575,7 @@ def main():
     print(f"    Annotation: {ext_display}")
     print(f"    WebRig:     {wr_display}")
     print()
-    print("  Then set the Conduit Extension ID in each extension's options page.")
+    print("  Extensions connect to conduit automatically (no configuration needed).")
     print(f"  Logs: {APP_DIR}\n")
 
 
