@@ -2,25 +2,19 @@
  * AgentChatBox - the main annotation UI component.
  *
  * States:
- * - selected (expanded): Sidebar panel with scrollable chat history
- * - deselected (minimized): Small draggable pill with fixed position
- * - ondrag: Compact pill with highlighted text visible
+ * - expanded: Sidebar panel with scrollable chat history
+ * - collapsed: Small draggable pill with fixed position
  *
  * Chat history is displayed as a scrollable agent/user conversation.
  */
 
 import { conduitClient } from '../lib/conduit-client';
-import {
-  scrapeMessagesUpToSelection,
-  formatMessages,
-  getChatId,
-} from './chat-scraper';
+import { type ChatSelection, type ChatSiteAdapter, formatContext } from './adapters/adapter';
 
 export interface ChatBoxState {
   id: string;
   chatId: string;
-  selectedText: string;
-  selection: Selection;
+  chatSelection: ChatSelection;
   position: { x: number; y: number };
   expanded: boolean;
 }
@@ -34,9 +28,9 @@ interface ConversationEntry {
 export class AgentChatBox {
   private root: HTMLDivElement;
   private shadowRoot: ShadowRoot;
+  private adapter: ChatSiteAdapter;
   private state: ChatBoxState;
   private conversation: ConversationEntry[] = [];
-  private highlightRange: Range | null = null;
   private isDragging = false;
   private dragOffset = { x: 0, y: 0 };
   private isQuerying = false;
@@ -48,14 +42,10 @@ export class AgentChatBox {
   private sendBtn!: HTMLButtonElement;
   private statusEl!: HTMLSpanElement;
 
-  constructor(shadowHost: ShadowRoot, state: ChatBoxState) {
+  constructor(shadowHost: ShadowRoot, adapter: ChatSiteAdapter, state: ChatBoxState) {
     this.shadowRoot = shadowHost;
+    this.adapter = adapter;
     this.state = state;
-
-    // Save the selection range for highlighting
-    if (state.selection.rangeCount > 0) {
-      this.highlightRange = state.selection.getRangeAt(0).cloneRange();
-    }
 
     this.root = document.createElement('div');
     this.root.className = 'ca-chatbox-wrapper';
@@ -64,10 +54,8 @@ export class AgentChatBox {
     this.buildUI();
     this.shadowRoot.appendChild(this.root);
 
-    // Load previous chat history
     this.loadHistory();
 
-    // Start expanded
     if (state.expanded) {
       this.expand();
     } else {
@@ -109,10 +97,8 @@ export class AgentChatBox {
 
     this.statusEl = header.querySelector('.ca-chatbox-status') as HTMLSpanElement;
 
-    // Make header draggable
     header.addEventListener('mousedown', this.onDragStart.bind(this));
 
-    // Minimize button
     header.querySelector('.ca-btn-minimize')!.addEventListener('click', (e) => {
       e.stopPropagation();
       if (this.state.expanded) {
@@ -122,7 +108,6 @@ export class AgentChatBox {
       }
     });
 
-    // Close button
     header.querySelector('.ca-btn-close')!.addEventListener('click', (e) => {
       e.stopPropagation();
       this.destroy();
@@ -131,8 +116,8 @@ export class AgentChatBox {
     // Selected text preview
     const preview = document.createElement('div');
     preview.className = 'ca-chatbox-preview';
-    preview.textContent = this.state.selectedText.slice(0, 150) +
-      (this.state.selectedText.length > 150 ? '...' : '');
+    const text = this.state.chatSelection.text;
+    preview.textContent = text.slice(0, 150) + (text.length > 150 ? '...' : '');
 
     // Chat history area
     this.chatHistory = document.createElement('div');
@@ -161,7 +146,6 @@ export class AgentChatBox {
     inputContainer.appendChild(this.inputArea);
     inputContainer.appendChild(this.sendBtn);
 
-    // Assemble
     this.container.appendChild(header);
     this.container.appendChild(preview);
     this.container.appendChild(this.chatHistory);
@@ -176,7 +160,6 @@ export class AgentChatBox {
     this.container.classList.remove('ca-chatbox-collapsed');
     this.container.classList.add('ca-chatbox-expanded');
 
-    // Position as sidebar on right
     this.root.style.position = 'fixed';
     this.root.style.right = '0';
     this.root.style.top = '0';
@@ -197,7 +180,6 @@ export class AgentChatBox {
     this.container.classList.remove('ca-chatbox-expanded');
     this.container.classList.add('ca-chatbox-collapsed');
 
-    // Position as fixed pill
     this.root.style.position = 'fixed';
     this.root.style.right = 'auto';
     this.root.style.top = 'auto';
@@ -215,16 +197,15 @@ export class AgentChatBox {
   // -- Drag Handling --
 
   private onDragStart(e: MouseEvent): void {
-    // Only drag from header, not from buttons
     if ((e.target as HTMLElement).closest('.ca-chatbox-controls')) return;
-    if (this.state.expanded) return; // Don't drag when expanded as sidebar
+    if (this.state.expanded) return;
 
     this.isDragging = true;
     const rect = this.root.getBoundingClientRect();
     this.dragOffset.x = e.clientX - rect.left;
     this.dragOffset.y = e.clientY - rect.top;
 
-    this.addHighlight(); // Show highlight during drag
+    this.addHighlight();
 
     const onMove = (ev: MouseEvent) => {
       if (!this.isDragging) return;
@@ -253,19 +234,11 @@ export class AgentChatBox {
   // -- Highlight --
 
   private addHighlight(): void {
-    if (!this.highlightRange) return;
     try {
-      // Add a CSS class to highlight the selected text range
-      const span = document.createElement('span');
-      span.className = 'ca-highlight-overlay';
-      span.style.cssText = 'background: rgba(99, 102, 241, 0.2); outline: 2px solid rgba(99, 102, 241, 0.5); border-radius: 2px;';
-
-      // We can't wrap arbitrary ranges easily without breaking the DOM,
-      // so we use the Selection API to re-select the range
       const selection = document.getSelection();
       if (selection) {
         selection.removeAllRanges();
-        selection.addRange(this.highlightRange);
+        selection.addRange(this.state.chatSelection.range);
       }
     } catch {
       // Range may have been invalidated by DOM changes
@@ -273,7 +246,6 @@ export class AgentChatBox {
   }
 
   private removeHighlight(): void {
-    // Clear the selection highlight
     const selection = document.getSelection();
     if (selection) {
       selection.removeAllRanges();
@@ -286,13 +258,8 @@ export class AgentChatBox {
     const query = this.inputArea.value.trim();
     if (!query || this.isQuerying) return;
 
-    const chatId = getChatId();
-    if (!chatId) {
-      this.addMessage('agent', 'Error: Could not determine chat ID from URL');
-      return;
-    }
+    const chatId = this.state.chatId;
 
-    // Add user message to conversation
     this.addMessage('user', query);
     this.inputArea.value = '';
     this.isQuerying = true;
@@ -300,28 +267,14 @@ export class AgentChatBox {
     this.setStatus('thinking...');
 
     try {
-      // Scrape context from the page
-      let context: string;
-      if (this.highlightRange) {
-        // Temporarily restore selection to scrape context
-        const selection = document.getSelection();
-        if (selection) {
-          selection.removeAllRanges();
-          selection.addRange(this.highlightRange);
-          const messages = scrapeMessagesUpToSelection(selection);
-          context = formatMessages(messages);
-          selection.removeAllRanges();
-        } else {
-          context = `Selected text: ${this.state.selectedText}`;
-        }
-      } else {
-        context = `Selected text: ${this.state.selectedText}`;
-      }
+      // Lazy context: re-scrape DOM up to the selected message
+      const messages = this.adapter.getMessagesUpTo(this.state.chatSelection.message);
+      let context = formatContext(messages);
 
-      // Include previous conversation for continuity
+      // Include previous annotation conversation for continuity
       if (this.conversation.length > 2) {
         const prevExchanges = this.conversation
-          .slice(0, -1) // Exclude the query we just added
+          .slice(0, -1)
           .map((e) => `${e.role === 'user' ? 'User' : 'Agent'}: ${e.content}`)
           .join('\n');
         context += `\n\n--- Previous annotation discussion ---\n${prevExchanges}`;
@@ -371,25 +324,19 @@ export class AgentChatBox {
   }
 
   private async loadHistory(): Promise<void> {
-    const chatId = getChatId();
-    if (!chatId) return;
-
     try {
-      const entries = await conduitClient.getChatHistory(chatId);
+      const entries = await conduitClient.getChatHistory(this.state.chatId);
       for (const entry of entries) {
         this.addMessage('user', entry.query);
         this.addMessage('agent', entry.response);
       }
     } catch {
-      // History may not exist yet, that's fine
+      // History may not exist yet
     }
   }
 
   private savePosition(): void {
-    const chatId = getChatId();
-    if (!chatId) return;
-
-    const key = `ca-position-${chatId}-${this.state.id}`;
+    const key = `ca-position-${this.state.chatId}-${this.state.id}`;
     const data = {
       x: this.state.position.x,
       y: this.state.position.y,

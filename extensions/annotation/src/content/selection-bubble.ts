@@ -2,19 +2,24 @@
  * Selection Bubble - shows "Ask Claude" when user selects text.
  *
  * Attaches to the shadow DOM root and positions itself near the selection.
+ * Uses the ChatSiteAdapter to validate that the selection is inside a chat message.
  */
 
-export type BubbleClickHandler = (selectedText: string, selection: Selection) => void;
+import { type ChatSelection, type ChatSiteAdapter, buildChatSelection } from './adapters/adapter';
+
+export type BubbleClickHandler = (chatSelection: ChatSelection) => void;
 
 export class SelectionBubble {
   private bubble: HTMLDivElement;
   private shadowRoot: ShadowRoot;
+  private adapter: ChatSiteAdapter;
   private onAskClaude: BubbleClickHandler;
-  private currentSelection: Selection | null = null;
+  private currentChatSelection: ChatSelection | null = null;
   private visible = false;
 
-  constructor(shadowRoot: ShadowRoot, onAskClaude: BubbleClickHandler) {
+  constructor(shadowRoot: ShadowRoot, adapter: ChatSiteAdapter, onAskClaude: BubbleClickHandler) {
     this.shadowRoot = shadowRoot;
+    this.adapter = adapter;
     this.onAskClaude = onAskClaude;
     this.bubble = this.createBubble();
     this.shadowRoot.appendChild(this.bubble);
@@ -44,11 +49,8 @@ export class SelectionBubble {
     btn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (this.currentSelection) {
-        const text = this.currentSelection.toString().trim();
-        if (text) {
-          this.onAskClaude(text, this.currentSelection);
-        }
+      if (this.currentChatSelection) {
+        this.onAskClaude(this.currentChatSelection);
       }
       this.hide();
     });
@@ -65,12 +67,10 @@ export class SelectionBubble {
   }
 
   private handleSelectionChange(): void {
-    // Debounce - wait for selection to stabilize
     setTimeout(() => this.checkSelection(), 200);
   }
 
   private handleMouseDown(e: MouseEvent): void {
-    // Hide bubble if clicking outside it
     const path = e.composedPath();
     if (!path.includes(this.bubble)) {
       this.hide();
@@ -78,39 +78,16 @@ export class SelectionBubble {
   }
 
   private checkSelection(): void {
-    const selection = document.getSelection();
-    if (!selection || selection.isCollapsed || !selection.toString().trim()) {
-      // Don't hide immediately - user might be adjusting selection
-      return;
-    }
+    const chatSelection = buildChatSelection(this.adapter);
+    if (!chatSelection) return;
 
-    // Only show on claude.ai chat pages
-    if (!window.location.pathname.match(/\/chat\/[a-f0-9-]+/)) {
-      return;
-    }
-
-    // Check that selection is within the chat content area
-    const anchorNode = selection.anchorNode;
-    if (!anchorNode) return;
-
-    const chatArea = document.querySelector('main, [class*="conversation"], [class*="thread"]');
-    if (!chatArea) return;
-
-    const anchorElement = anchorNode.nodeType === Node.TEXT_NODE
-      ? anchorNode.parentElement
-      : anchorNode as Element;
-
-    if (!anchorElement || !chatArea.contains(anchorElement)) return;
-
-    this.currentSelection = selection;
-    this.show(selection);
+    this.currentChatSelection = chatSelection;
+    this.show(chatSelection.range);
   }
 
-  private show(selection: Selection): void {
-    const range = selection.getRangeAt(0);
+  private show(range: Range): void {
     const rect = range.getBoundingClientRect();
 
-    // Position above the selection, centered
     const bubbleWidth = 130;
     const left = rect.left + (rect.width / 2) - (bubbleWidth / 2);
     const top = rect.top - 40;
@@ -126,5 +103,6 @@ export class SelectionBubble {
   private hide(): void {
     this.bubble.style.display = 'none';
     this.visible = false;
+    this.currentChatSelection = null;
   }
 }

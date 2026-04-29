@@ -7,7 +7,8 @@
 
 import { SelectionBubble } from './selection-bubble';
 import { AgentChatBox, type ChatBoxState } from './agent-chat-box';
-import { getChatId } from './chat-scraper';
+import { type ChatSelection, type ChatSiteAdapter, getAdapter } from './adapters/adapter';
+import './adapters/claude-ai'; // register the adapter
 import { conduitClient } from '../lib/conduit-client';
 
 const LOG = '[ClaudeAnnotation]';
@@ -16,12 +17,13 @@ const LOG = '[ClaudeAnnotation]';
 let shadowHost: HTMLDivElement | null = null;
 let shadowRoot: ShadowRoot | null = null;
 let selectionBubble: SelectionBubble | null = null;
+let currentAdapter: ChatSiteAdapter | null = null;
 const chatBoxes: Map<string, AgentChatBox> = new Map();
 
 function init(): void {
-  // Only run on claude.ai/chat/<id> pages
-  if (!window.location.pathname.match(/\/chat\/[a-f0-9-]+/)) {
-    console.log(`${LOG} Not a chat page, skipping`);
+  currentAdapter = getAdapter();
+  if (!currentAdapter) {
+    console.log(`${LOG} No adapter for this page, skipping`);
     return;
   }
 
@@ -55,7 +57,7 @@ function init(): void {
   observer.observe(container, { childList: true });
 
   // Initialize selection bubble
-  selectionBubble = new SelectionBubble(shadowRoot, onAskClaude);
+  selectionBubble = new SelectionBubble(shadowRoot, currentAdapter, onAskClaude);
 
   // Warm the agent pool
   conduitClient.warmPool().catch(() => {
@@ -65,8 +67,10 @@ function init(): void {
   console.log(`${LOG} Ready`);
 }
 
-function onAskClaude(selectedText: string, selection: Selection): void {
-  const chatId = getChatId();
+function onAskClaude(chatSelection: ChatSelection): void {
+  if (!currentAdapter) return;
+
+  const chatId = currentAdapter.getChatId();
   if (!chatId) {
     console.warn(`${LOG} No chat ID found`);
     return;
@@ -74,31 +78,27 @@ function onAskClaude(selectedText: string, selection: Selection): void {
 
   const boxId = `annotation-${Date.now()}`;
 
-  // Check for saved position
   const savedPos = AgentChatBox.loadPosition(chatId, boxId);
   const defaultPos = { x: window.innerWidth - 280, y: 100 };
 
   const state: ChatBoxState = {
     id: boxId,
     chatId,
-    selectedText,
-    selection,
+    chatSelection,
     position: savedPos || defaultPos,
     expanded: savedPos?.expanded ?? true,
   };
 
   if (!shadowRoot) return;
 
-  const chatBox = new AgentChatBox(shadowRoot, state);
+  const chatBox = new AgentChatBox(shadowRoot, currentAdapter, state);
   chatBoxes.set(boxId, chatBox);
 
   console.log(`${LOG} Created chat box: ${boxId}`);
 }
 
 /**
- * Inline styles for shadow DOM - these are the same as styles.css
- * but injected directly since CSS files can't be loaded in shadow DOM
- * via content_scripts.
+ * Inline styles for shadow DOM.
  */
 function getStyles(): string {
   return `
@@ -403,7 +403,6 @@ let lastUrl = location.href;
 new MutationObserver(() => {
   if (location.href !== lastUrl) {
     lastUrl = location.href;
-    // Clean up existing instances
     chatBoxes.forEach((box) => box.destroy());
     chatBoxes.clear();
     if (selectionBubble) {
@@ -415,7 +414,7 @@ new MutationObserver(() => {
       shadowHost = null;
       shadowRoot = null;
     }
-    // Re-init if still on a chat page
+    currentAdapter = null;
     init();
   }
 }).observe(document.body, { childList: true, subtree: true });

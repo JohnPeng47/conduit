@@ -6,14 +6,19 @@
     "dev:conduit": "vite build --watch --config vite.config.conduit.ts",
     "dev:extension": "vite build --watch --config vite.config.extension.ts",
     "dev:webrig": "vite build --watch --config vite.config.webrig.ts",
-    "build": "npm run build:conduit && npm run build:extension && npm run build:webrig",
+    "build": "npm run build:conduit && npm run build:extension && npm run build:webrig && npm run build:native-host",
+    "build:native-host": "vite build --config vite.config.native-host.ts",
     "build:conduit": "vite build --config vite.config.conduit.ts",
     "build:extension": "vite build --config vite.config.extension.ts",
     "build:webrig": "vite build --config vite.config.webrig.ts"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.287",
+    "@types/ws": "^8.18.1",
     "typescript": "^5.7.0",
     "vite": "^6.0.0"
+  },
+  "dependencies": {
+    "ws": "^8.20.0"
   }
 }
