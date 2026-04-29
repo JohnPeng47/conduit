@@ -9,10 +9,15 @@ ConduitServer for WS), the internal handler, and skill installation.
     python conduit.py --port 19840
 """
 
+import os
+import sys
+
+# Ensure sibling modules are importable regardless of working directory
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 import json
 import argparse
 import logging
-import os
 import platform
 import shutil
 import sys
@@ -132,6 +137,7 @@ def main():
 
     # -- WS server (extensions/agents ↔ conduit.py) --
     ws_server = ConduitServer(args.host, args.port, internal, msg_logger)
+    internal.get_connections = ws_server.get_connections_snapshot
 
     # -- Native server (conduit extension ↔ conduit.py, stdio) --
     native_server = NativeServer(

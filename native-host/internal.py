@@ -144,9 +144,11 @@ def _get_app_dir() -> str:
 class InternalHandler:
     """Handles category 1 (CONDUIT) messages that conduit processes itself."""
 
-    def __init__(self, agent_pool: AgentPool, log_dir: str | None = None):
+    def __init__(self, agent_pool: AgentPool, log_dir: str | None = None,
+                 get_connections: callable = None):
         self.agent_pool = agent_pool
         self.log_dir = log_dir or _get_app_dir()
+        self.get_connections = get_connections or (lambda: [])
 
     async def handle(self, msg: ExtensionMessage) -> ExtensionMessage | None:
         """Dispatch an internal message. Returns a response envelope, or None."""
@@ -169,7 +171,12 @@ class InternalHandler:
                 await self.agent_pool.release(agent.id)
 
         elif method == "get_status":
-            return msg.make_response(result={"pool": self.agent_pool.get_status()})
+            connected = self.get_connections()
+            return msg.make_response(result={
+                "pool": self.agent_pool.get_status(),
+                "clients": len(connected),
+                "connected": connected,
+            })
 
         elif method == "set_storage_root":
             assert isinstance(msg, SetStorageRoot)
