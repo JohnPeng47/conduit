@@ -1,52 +1,66 @@
 ```diagram
                               Conduit System Architecture
 
-┌──────────────────────────────────────────────────────────────────────────┐
-│                           Chrome Browser                                │
-│                                                                         │
-│  ┌────────────────┐   ┌────────────────┐   ┌────────────────────┐      │
-│  │ Conduit         │   │ WebRig          │   │ Annotation          │      │
-│  │ Extension       │   │ Extension       │   │ Extension           │      │
-│  │                 │   │                 │   │                     │      │
-│  │ native-conduit  │   │ webSocketBridge │   │ ConduitExtClient    │      │
-│  │ .ts             │   │ .ts             │   │                     │      │
-│  │                 │   │                 │   │ claude.ai/chat/*    │      │
-│  │ Launches        │   │ 40 browser      │   │ selection-bubble    │      │
-│  │ conduit.py      │   │ tools           │   │ agent-chat-box      │      │
-│  └───────┬─────────┘   └───────┬─────────┘   └─────────┬───────────┘      │
-│          │ stdio                │ WS                     │ WS               │
-└──────────┼──────────────────────┼─────────────────────────┼──────────────────┘
-           │                      │                         │
-           ▼                      ▼                         ▼
-┌──────────────────────────────────────────────────────────────────────────┐
-│                           conduit.py                                    │
-│                                                                         │
-│  ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐      │
-│  │ native_messaging  │  │ ConduitServer    │  │ MessageLogger    │      │
-│  │ _loop             │  │ (WS :19840)      │  │ (messages.jsonl) │      │
-│  └──────────────────┘  └────────┬─────────┘  └──────────────────┘      │
-│                                 │                                       │
-│  ┌──────────────────────────────▼──────────────────────────────┐       │
-│  │                    route_envelope                            │       │
-│  │                                                              │       │
-│  │  agent request  ──►  lookup extensions[name] ──► forward    │       │
-│  │  extension resp ──►  match pending_requests[id] ──► return  │       │
-│  │  internal req   ──►  _handle_internal (pool, status, etc)   │       │
-│  └─────────────────────────────────────────────────────────────┘       │
-│                                 │                                       │
-│  ┌──────────────────────────────▼──────────────────────────────┐       │
-│  │  AgentPool (3 Claude Code sessions)                         │       │
-│  │  install_all_skills (conduit.json → ~/.claude/commands/)    │       │
-│  └─────────────────────────────────────────────────────────────┘       │
-└──────────────────────────────────────────────────────────────────────────┘
-           ▲
-           │ WS
-┌──────────┴───────────────────────────────────────────────────────────────┐
-│                          Host Agents                                     │
-│                                                                          │
-│  ┌────────────────────┐  ┌────────────────┐  ┌──────────────────┐       │
-│  │ browser-ws-client   │  │ conduit_client  │  │ ConduitAgentClient│       │
-│  │ .py (CLI)           │  │ .py (lib)       │  │ (lib JS)         │       │
-│  └────────────────────┘  └────────────────┘  └──────────────────┘       │
-└──────────────────────────────────────────────────────────────────────────┘
+  Conduit is a local WebSocket relay. Chrome extensions and CLI agents exchange
+  ConduitEnvelope messages through conduit.py, which routes by extension name.
+
+
+  ┌─ Chrome Browser ────────────────────────────────────────────────────────┐
+  │                                                                         │
+  │  ┌─ Conduit Extension (launcher) ─────────────────────────────────┐    │
+  │  │                                                                 │    │
+  │  │  Spawns conduit.py via Chrome native messaging                  │    │
+  │  │  Stays connected over stdio for status + keepalive              │    │
+  │  │  [→ extension_onload]                                           │    │
+  │  │                                                                 │    │
+  │  └─────────────────────────────────────────────────┬───────────────┘    │
+  │                                                    │ stdio              │
+  │  ┌─ Client Extension (generic) ───────────────┐   │                    │
+  │  │                                             │   │                    │
+  │  │  Connects via ConduitExtensionClient         │   │                    │
+  │  │  Scans port list until WS opens             │   │                    │
+  │  │  Registers by name, handles inbound calls   │   │                    │
+  │  │  Chrome alarm reconnects on SW sleep        │   │                    │
+  │  │  [→ port_discovery]                         │   │                    │
+  │  │                                             │   │                    │
+  │  │  Declares skills via conduit.json manifest  │   │                    │
+  │  │  [→ install]                                │   │                    │
+  │  │                                             │   │                    │
+  │  └──────────────────────────────┬──────────────┘   │                    │
+  │                                 │ WS               │                    │
+  └─────────────────────────────────┼──────────────────┼────────────────────┘
+                                    │                  │
+  ─ ─ ─ ─ ─ ─  127.0.0.1 only [→ security_model]  ─ ─│─ ─ ─ ─ ─ ─ ─ ─ ─ ─
+                                    │                  │
+                                    ▼                  ▼
+  ┌─ conduit.py ────────────────────────────────────────────────────────────┐
+  │                                                                         │
+  │  WebSocket server + native messaging listener + message logger          │
+  │                                                                         │
+  │  ┌─────────────────────────────────────────────────────────────────┐   │
+  │  │  route_envelope                                                  │   │
+  │  │                                                                  │   │
+  │  │  Routes ConduitEnvelope messages between agents and extensions   │   │
+  │  │  by extension name. Correlates responses by envelope id.         │   │
+  │  │  [→ envelope]                                                    │   │
+  │  └──────────────────────────────────┬──────────────────────────────┘   │
+  │                                     │                                   │
+  │  ┌──────────────────────────────────▼──────────────────────────────┐   │
+  │  │  AgentPool                                                       │   │
+  │  │                                                                  │   │
+  │  │  Manages Claude Code CLI sessions for extension-initiated        │   │
+  │  │  queries. Installs skills from conduit.json on each launch.      │   │
+  │  │  [→ install]                                                     │   │
+  │  └─────────────────────────────────────────────────────────────────┘   │
+  └─────────────────────────────────────────────────────────────────────────┘
+                                    ▲
+                                    │ WS
+  ┌─ Host Agent (generic) ──────────┴───────────────────────────────────────┐
+  │                                                                         │
+  │  Connects to conduit.py via WS                                         │
+  │  Sends ConduitEnvelope with target extension name to invoke tools       │
+  │  Receives routed result/error envelope back                             │
+  │  [→ envelope]                                                           │
+  │                                                                         │
+  └─────────────────────────────────────────────────────────────────────────┘
 ```
