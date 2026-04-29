@@ -44,6 +44,10 @@ class NativeMessage(ConduitMessage):
     c_type: Literal[CType.NATIVE] = CType.NATIVE
     type: str
 
+    def to_wire(self) -> dict:
+        """Serialize for the stdio wire format (excludes c_type)."""
+        return self.model_dump(exclude={"c_type"})
+
 
 class NativeConduitConnected(NativeMessage):
     type: Literal["conduit_connected"] = "conduit_connected"
@@ -112,7 +116,7 @@ class ExtensionMessage(ConduitMessage):
             "method": self.method,
         }
         if self.params is not None:
-            d["params"] = self.params
+            d["params"] = self.params.model_dump() if isinstance(self.params, BaseModel) else self.params
         if self.result is not None:
             d["result"] = self.result
         if self.error is not None:
@@ -206,6 +210,22 @@ class GetChatHistory(ExtensionMessage):
     params: GetChatHistoryParams
 
 
+class SwLogEntry(BaseModel):
+    level: str
+    args: list[str]
+    timestamp: int
+
+
+class SwLogParams(BaseModel):
+    entries: list[SwLogEntry]
+
+
+class SwLog(ExtensionMessage):
+    c_type: Literal[CType.CONDUIT] = CType.CONDUIT
+    method: Literal["sw_log"] = "sw_log"
+    params: SwLogParams
+
+
 # Category 3: Relay — no subclass needed.
 # A plain ExtensionMessage with c_type=RELAY and any method is forwarded opaquely.
 
@@ -222,6 +242,7 @@ CONDUIT_METHODS = {
     "get_status": GetStatus,
     "set_storage_root": SetStorageRoot,
     "get_chat_history": GetChatHistory,
+    "sw_log": SwLog,
 }
 
 NATIVE_TYPES = {
@@ -237,7 +258,10 @@ def parse_envelope(raw: dict) -> ExtensionMessage:
     method = raw.get("method", "")
     cls = CONDUIT_METHODS.get(method)
     if cls:
-        return cls.model_validate(raw)
+        try:
+            return cls.model_validate(raw)
+        except Exception:
+            pass  # malformed params — fall through to relay
     return ExtensionMessage(c_type=CType.RELAY, **raw)
 
 

@@ -18,15 +18,19 @@
  */
 
 import { type ConduitEnvelope, DEFAULT_WS_PORT, CONDUIT_PORT_LIST } from '../../types';
+import { type CapturedLog, capturedLogs, activate as activateLogCapture, startForwarding, stopForwarding } from './log-capture';
 
 export { DEFAULT_WS_PORT, CONDUIT_PORT_LIST } from '../../types';
 export type { ConduitEnvelope } from '../../types';
+export { capturedLogs, type CapturedLog } from './log-capture';
 
 export interface ExtensionClientConfig {
   /** Extension name — used in envelope routing */
   name: string;
   /** Max reconnect attempts per full port scan (default: 30) */
   maxReconnectAttempts?: number;
+  /** Patch console.* and forward SW logs to conduit (default: false) */
+  forwardLogs?: boolean;
 }
 
 export type MethodHandler = (envelope: ConduitEnvelope) => void | Promise<void>;
@@ -38,7 +42,7 @@ const LOG = '[ConduitExtClient]';
 
 export class ConduitExtensionClient {
   private ws: WebSocket | null = null;
-  private config: { name: string; maxReconnectAttempts: number };
+  private config: { name: string; maxReconnectAttempts: number; forwardLogs: boolean };
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
@@ -54,7 +58,11 @@ export class ConduitExtensionClient {
     this.config = {
       name: config.name,
       maxReconnectAttempts: config.maxReconnectAttempts ?? 30,
+      forwardLogs: config.forwardLogs ?? false,
     };
+    if (this.config.forwardLogs) {
+      activateLogCapture();
+    }
   }
 
   get name(): string {
@@ -80,6 +88,7 @@ export class ConduitExtensionClient {
     this.closed = true;
     this.clearReconnectTimer();
     this.reconnectAttempts = 0;
+    stopForwarding();
     if (this.ws) {
       try { this.ws.close(1000, 'Client closing'); } catch { /* */ }
       this.ws = null;
@@ -152,6 +161,12 @@ export class ConduitExtensionClient {
   // -- Private --
 
   private openSocket(): void {
+    // Close any lingering socket before opening a new one
+    if (this.ws) {
+      try { this.ws.close(1000, 'Replacing connection'); } catch { /* */ }
+      this.ws = null;
+    }
+
     const port = CONDUIT_PORT_LIST[this.portIndex] ?? DEFAULT_WS_PORT;
     const url = `ws://localhost:${port}`;
 
@@ -160,6 +175,7 @@ export class ConduitExtensionClient {
       this.ws = ws;
 
       ws.addEventListener('open', () => {
+        if (this.ws !== ws) return; // stale socket
         console.log(`${LOG} Connected to ${url}`);
         this.connectedPort = port;
         this.reconnectAttempts = 0;
@@ -172,29 +188,34 @@ export class ConduitExtensionClient {
           method: 'extension_connected',
           params: { name: this.config.name },
         });
+        // Start forwarding logs once connected
+        if (this.config.forwardLogs) {
+          startForwarding((entries) => this.flushLogs(entries));
+        }
       });
 
       ws.addEventListener('message', (event) => {
+        if (this.ws !== ws) return; // stale socket
         this.handleRawMessage(event.data as string);
       });
 
       ws.addEventListener('close', (event) => {
+        if (this.ws !== ws) return; // stale close from a replaced socket
         console.log(`${LOG} Disconnected (code=${event.code})`);
         this.ws = null;
         this.connectedPort = null;
+        if (this.config.forwardLogs) stopForwarding();
         if (!this.closed) this.scheduleReconnect();
       });
 
       ws.addEventListener('error', () => {
-        // Connection failed — try next port immediately
+        if (this.ws !== ws) return; // stale error from a replaced socket
         this.ws = null;
         if (!this.closed) {
           this.portIndex++;
           if (this.portIndex < CONDUIT_PORT_LIST.length) {
-            // Try next port without delay
             this.openSocket();
           } else {
-            // Exhausted all ports, schedule retry of full scan
             this.portIndex = 0;
             this.scheduleReconnect();
           }
@@ -253,5 +274,16 @@ export class ConduitExtensionClient {
 
   private clearReconnectTimer(): void {
     if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+  }
+
+  private flushLogs(entries: CapturedLog[]): void {
+    if (!this.isConnected || entries.length === 0) return;
+    this.send({
+      extension: this.config.name,
+      id: crypto.randomUUID(),
+      ts: Date.now(),
+      method: 'sw_log',
+      params: { entries },
+    });
   }
 }

@@ -5,8 +5,13 @@
  * via the shared conduit extension client library.
  */
 
-// -- Log Capture (must be first -- patches console before anything logs) --
-import './logCapture';
+// -- WebSocket Bridge (must be first — forwardLogs: true patches console) --
+import {
+  webSocketBridge,
+  initWebSocketBridge,
+  closeWebSocketBridge,
+  reinitWebSocketBridge,
+} from './webSocketBridge';
 
 console.log('[ServiceWorker] WebRig extension (headless) loaded');
 
@@ -15,14 +20,6 @@ import '../tools/index';
 
 // -- User-Agent rule for API requests --
 import { setupUserAgentRule } from './userAgentRule';
-
-// -- WebSocket Bridge (connects directly to conduit.py WS server) --
-import {
-  webSocketBridge,
-  initWebSocketBridge,
-  closeWebSocketBridge,
-  reinitWebSocketBridge,
-} from './webSocketBridge';
 
 // -- Tab Manager --
 import { tabManager } from './tabManager';

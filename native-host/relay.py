@@ -8,13 +8,15 @@ manages the extensions/agents/pending_requests routing tables.
 import asyncio
 import json
 import logging
+import signal
 import time
+import threading
 from dataclasses import dataclass
 
 import websockets
 
 from logger import MessageLogger
-from messages import CType, ExtensionMessage, parse_envelope
+from messages import CType, ExtensionMessage, ExtensionConnected, AgentConnected, parse_envelope
 from internal import InternalHandler
 
 logger = logging.getLogger("conduit")
@@ -74,7 +76,7 @@ class ConduitServer:
 
         # -- Registration (conduit-handled, modifies routing tables) --
         if msg.method == "extension_connected":
-            name = (msg.params or {}).get("name", "")
+            name = msg.params.name if isinstance(msg, ExtensionConnected) else ""
             client = self.clients.get(client_id)
             if client and name:
                 client.name = name
@@ -84,7 +86,7 @@ class ConduitServer:
             return
 
         if msg.method == "agent_connected":
-            name = (msg.params or {}).get("name", "")
+            name = msg.params.name if isinstance(msg, AgentConnected) and msg.params else ""
             client = self.clients.get(client_id)
             if client:
                 client.name = name or f"agent-{client_id[:8]}"
@@ -157,11 +159,39 @@ class ConduitServer:
             for cid, c in self.clients.items()
         ]
 
-    async def run(self, shutdown_event=None, port_callback=None):
+    def start(self, shutdown_event: threading.Event, port_callback=None):
+        """Start the WS server (blocking — runs the asyncio event loop)."""
+        loop = asyncio.new_event_loop()
+
+        def shutdown():
+            logger.info("Shutting down...")
+            shutdown_event.set()
+            for task in asyncio.all_tasks(loop):
+                task.cancel()
+
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, shutdown)
+            except NotImplementedError:
+                pass
+
+        try:
+            loop.run_until_complete(self._run(shutdown_event, port_callback))
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            pass
+        except Exception as e:
+            logger.error(f"Server crashed: {type(e).__name__}: {e}")
+        finally:
+            loop.close()
+
+    async def _run(self, shutdown_event: threading.Event, port_callback=None):
         server = None
         for attempt_port in CONDUIT_PORT_LIST:
             try:
-                server = await websockets.serve(self.handler, self.host, attempt_port)
+                server = await websockets.serve(
+                    self.handler, self.host, attempt_port,
+                    ping_interval=30, ping_timeout=10,
+                )
                 self.port = server.sockets[0].getsockname()[1]
                 break
             except OSError as e:
@@ -177,11 +207,8 @@ class ConduitServer:
             port_callback(self.port)
 
         try:
-            if shutdown_event:
-                while not shutdown_event.is_set():
-                    await asyncio.sleep(1)
-            else:
-                await asyncio.Future()
+            while not shutdown_event.is_set():
+                await asyncio.sleep(1)
         finally:
             if server:
                 server.close()

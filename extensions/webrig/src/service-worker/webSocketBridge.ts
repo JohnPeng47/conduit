@@ -15,6 +15,7 @@ const LOG = '[WebRigBridge]';
 
 const client = new ConduitExtensionClient({
   name: 'webrig',
+  forwardLogs: true,
 });
 
 // -- Handle inbound tool calls --

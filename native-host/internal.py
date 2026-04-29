@@ -24,6 +24,7 @@ from messages import (
     GetStatus,
     SetStorageRoot,
     GetChatHistory,
+    SwLog,
 )
 
 logger = logging.getLogger("conduit")
@@ -143,8 +144,9 @@ def _get_app_dir() -> str:
 class InternalHandler:
     """Handles category 1 (CONDUIT) messages that conduit processes itself."""
 
-    def __init__(self, agent_pool: AgentPool):
+    def __init__(self, agent_pool: AgentPool, log_dir: str | None = None):
         self.agent_pool = agent_pool
+        self.log_dir = log_dir or _get_app_dir()
 
     async def handle(self, msg: ExtensionMessage) -> ExtensionMessage | None:
         """Dispatch an internal message. Returns a response envelope, or None."""
@@ -184,9 +186,30 @@ class InternalHandler:
             entries = self._load_chat_history(msg.params.chat_id)
             return msg.make_response(result={"chat_id": msg.params.chat_id, "entries": entries})
 
+        elif method == "sw_log":
+            assert isinstance(msg, SwLog)
+            self._write_sw_logs(msg.extension, msg.params.entries)
+            return None  # fire-and-forget, no response
+
         else:
             logger.debug(f"Unhandled internal method: {method}")
             return None
+
+    def _write_sw_logs(self, extension: str, entries: list) -> None:
+        """Append service worker log entries to ~/.conduit/logs/{extension}.log"""
+        logs_dir = os.path.join(self.log_dir, "logs")
+        os.makedirs(logs_dir, exist_ok=True)
+        log_file = os.path.join(logs_dir, f"{extension}.log")
+        try:
+            with open(log_file, "a") as f:
+                for entry in entries:
+                    ts = time.strftime("%H:%M:%S", time.localtime(entry.timestamp / 1000))
+                    ms = entry.timestamp % 1000
+                    level = entry.level.upper()
+                    text = " ".join(entry.args)
+                    f.write(f"[{ts}.{ms:03d}] [{level}] {text}\n")
+        except Exception as e:
+            logger.error(f"Failed to write SW logs for {extension}: {e}")
 
     def _load_chat_history(self, chat_id: str) -> list[dict]:
         history_file = os.path.join(self.agent_pool.storage_root, chat_id, "history.jsonl")
