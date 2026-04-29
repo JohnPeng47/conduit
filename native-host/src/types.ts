@@ -13,15 +13,6 @@ export interface ClientConnection {
   clientId: string;
   name: string;
   isExtension: boolean;
-  agentId: string | null;
-}
-
-export interface AgentSession {
-  id: string;
-  process: import('child_process').ChildProcess | null;
-  busy: boolean;
-  assignedTo: string | null;
-  createdAt: number;
 }
 
 // -- Native messaging types (stdio, category 2) --
@@ -44,4 +35,10 @@ export const CONDUIT_METHODS = new Set([
   'set_storage_root',
   'get_chat_history',
   'sw_log',
+  // Terminal methods
+  'terminal_create',
+  'terminal_input',
+  'terminal_resize',
+  'terminal_destroy',
+  'terminal_subscribe',
 ]);

@@ -6,7 +6,7 @@ function copyStaticFiles(): Plugin {
   return {
     name: 'copy-static',
     closeBundle() {
-      const outDir = resolve(__dirname, 'dist/extension');
+      const outDir = resolve(__dirname, 'dist/annotation');
 
       copyFileSync(
         resolve(__dirname, 'extensions/annotation/manifest.json'),
@@ -37,7 +37,7 @@ function copyStaticFiles(): Plugin {
 
 export default defineConfig({
   build: {
-    outDir: 'dist/extension',
+    outDir: 'dist/annotation',
     emptyOutDir: true,
     rollupOptions: {
       input: {

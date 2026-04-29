@@ -1,21 +1,20 @@
 /**
  * Content Script Entry Point
  *
- * Mounts into a shadow DOM to isolate styles, initializes the selection
- * bubble and manages AgentChatBox instances.
+ * Mounts directly into the document DOM (no shadow DOM).
+ * All styles use the `ca-` namespace prefix to avoid conflicts with claude.ai.
  */
 
 import { SelectionBubble } from './selection-bubble';
 import { AgentChatBox, type ChatBoxState } from './agent-chat-box';
 import { type ChatSelection, type ChatSiteAdapter, getAdapter } from './adapters/adapter';
 import './adapters/claude-ai'; // register the adapter
-import { conduitClient } from '../lib/conduit-client';
+import xtermCss from '@xterm/xterm/css/xterm.css?inline';
 
 const LOG = '[ClaudeAnnotation]';
 
-// Shadow DOM host for style isolation
-let shadowHost: HTMLDivElement | null = null;
-let shadowRoot: ShadowRoot | null = null;
+let bubbleHost: HTMLDivElement | null = null;  // host for the selection bubble (fixed positioning)
+let styleEl: HTMLStyleElement | null = null;
 let selectionBubble: SelectionBubble | null = null;
 let currentAdapter: ChatSiteAdapter | null = null;
 const chatBoxes: Map<string, AgentChatBox> = new Map();
@@ -29,40 +28,43 @@ function init(): void {
 
   console.log(`${LOG} Initializing on ${window.location.pathname}`);
 
-  // Create shadow DOM host
-  shadowHost = document.createElement('div');
-  shadowHost.id = 'claude-annotation-root';
-  shadowHost.style.cssText = 'position: fixed; top: 0; left: 0; width: 0; height: 0; z-index: 2147483646; pointer-events: none;';
-  document.body.appendChild(shadowHost);
+  // Inject styles
+  styleEl = document.createElement('style');
+  styleEl.id = 'ca-styles';
+  styleEl.textContent = getStyles();
+  document.head.appendChild(styleEl);
 
-  shadowRoot = shadowHost.attachShadow({ mode: 'open' });
+  // Host for the selection bubble — a small fixed-position container
+  bubbleHost = document.createElement('div');
+  bubbleHost.id = 'ca-bubble-host';
+  document.body.appendChild(bubbleHost);
 
-  // Inject styles into shadow DOM
-  const styleSheet = document.createElement('style');
-  styleSheet.textContent = getStyles();
-  shadowRoot.appendChild(styleSheet);
+  selectionBubble = new SelectionBubble(bubbleHost, currentAdapter, onAskClaude);
 
-  // Create a container inside shadow DOM that can receive pointer events
-  const container = document.createElement('div');
-  container.style.cssText = 'position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 2147483646;';
-  container.id = 'ca-container';
-  shadowRoot.appendChild(container);
-
-  // Children of the container get pointer events
-  const observer = new MutationObserver(() => {
-    container.querySelectorAll(':scope > *').forEach((el) => {
-      (el as HTMLElement).style.pointerEvents = 'auto';
-    });
-  });
-  observer.observe(container, { childList: true });
-
-  // Initialize selection bubble
-  selectionBubble = new SelectionBubble(shadowRoot, currentAdapter, onAskClaude);
-
-  // Warm the agent pool
-  conduitClient.warmPool().catch(() => {
-    console.warn(`${LOG} Failed to warm agent pool (conduit may not be configured)`);
-  });
+  // Restore persisted chatboxes from previous page load.
+  // Chatboxes are appended directly to document.body so absolute positioning
+  // uses page-relative coordinates (pills scroll with the page).
+  const chatId = currentAdapter.getChatId();
+  if (chatId) {
+    const persisted = AgentChatBox.loadPersistedBoxes(chatId);
+    for (const box of persisted) {
+      const state: ChatBoxState = {
+        id: box.boxId,
+        chatId: box.chatId,
+        chatSelection: {
+          text: box.selectionText,
+          range: document.createRange(), // dummy; anchor re-found via messageIndex
+          message: { role: box.messageRole, content: '', index: box.messageIndex },
+        },
+        offset: { x: box.offsetX ?? 8, y: box.offsetY ?? 0 },
+        highlightYInMessage: box.highlightYInMessage ?? 0,
+        expanded: false, // always restore collapsed
+      };
+      const chatBox = new AgentChatBox(document.body, currentAdapter!, state);
+      chatBoxes.set(box.boxId, chatBox);
+      console.log(`${LOG} Restored chat box: ${box.boxId}`);
+    }
+  }
 
   console.log(`${LOG} Ready`);
 }
@@ -78,30 +80,70 @@ function onAskClaude(chatSelection: ChatSelection): void {
 
   const boxId = `annotation-${Date.now()}`;
 
-  const savedPos = AgentChatBox.loadPosition(chatId, boxId);
-  const defaultPos = { x: window.innerWidth - 280, y: 100 };
+  // Capture y-offset of the highlighted text within its message element.
+  // Used as the pill's vertical anchor so the pill sits next to the actual
+  // selection, not the top of the (potentially long) message container.
+  const highlightYInMessage = computeHighlightY(chatSelection);
 
   const state: ChatBoxState = {
     id: boxId,
     chatId,
     chatSelection,
-    position: savedPos || defaultPos,
-    expanded: savedPos?.expanded ?? true,
+    // Pill defaults to 8px right of the highlight, same y
+    offset: AgentChatBox.defaultOffset(),
+    highlightYInMessage,
+    expanded: true,
   };
 
-  if (!shadowRoot) return;
-
-  const chatBox = new AgentChatBox(shadowRoot, currentAdapter, state);
+  const chatBox = new AgentChatBox(document.body, currentAdapter, state);
   chatBoxes.set(boxId, chatBox);
 
   console.log(`${LOG} Created chat box: ${boxId}`);
 }
 
 /**
- * Inline styles for shadow DOM.
+ * Compute the y-offset of the selection's bounding box top relative to its
+ * containing message element's top, in CSS pixels. Used to anchor the pill
+ * to the highlighted text rather than the (often much taller) message.
  */
+function computeHighlightY(chatSelection: ChatSelection): number {
+  try {
+    const range = chatSelection.range;
+    if (!range || range.collapsed) return 0;
+    const rangeRect = range.getBoundingClientRect();
+    // Find the enclosing message element
+    const startNode = range.startContainer;
+    const startEl = startNode.nodeType === Node.TEXT_NODE
+      ? startNode.parentElement
+      : startNode as Element;
+    const msgEl = startEl?.closest(
+      '[data-testid="user-message"], .font-claude-response, [data-testid^="chat-message-"]',
+    );
+    if (!msgEl) return 0;
+    const msgRect = msgEl.getBoundingClientRect();
+    return rangeRect.top - msgRect.top;
+  } catch {
+    return 0;
+  }
+}
+
 function getStyles(): string {
   return `
+    /* xterm.js base styles */
+    ${xtermCss}
+
+    /* Bubble host (fixed positioning) */
+    #ca-bubble-host {
+      position: fixed;
+      top: 0;
+      left: 0;
+      z-index: 2147483647;
+      pointer-events: none;
+    }
+    #ca-bubble-host > * {
+      pointer-events: auto;
+    }
+
     /* Selection Bubble */
     .ca-selection-bubble {
       position: fixed;
@@ -125,24 +167,20 @@ function getStyles(): string {
       transition: background 0.15s, transform 0.1s;
       white-space: nowrap;
     }
-
     .ca-bubble-btn:hover {
       background: #4f46e5;
       transform: translateY(-1px);
     }
-
     .ca-bubble-btn:active {
       transform: translateY(0);
     }
 
-    /* ChatBox Wrapper */
+    /* ChatBox Wrapper (positioning is set by the JS based on state) */
     .ca-chatbox-wrapper {
-      position: fixed;
       z-index: 2147483646;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       font-size: 13px;
       color: #e0e0e0;
-      pointer-events: auto;
     }
 
     /* ChatBox - Expanded (Sidebar) */
@@ -155,7 +193,6 @@ function getStyles(): string {
       border-left: 1px solid #2a2a4a;
       box-shadow: -4px 0 20px rgba(0, 0, 0, 0.4);
     }
-
     .ca-chatbox-expanded .ca-chatbox-header {
       display: flex;
       justify-content: space-between;
@@ -166,34 +203,24 @@ function getStyles(): string {
       cursor: default;
       flex-shrink: 0;
     }
-
     .ca-chatbox-expanded .ca-chatbox-preview {
       padding: 8px 14px;
       background: #0f1629;
       border-bottom: 1px solid #2a2a4a;
       font-size: 12px;
       color: #888;
-      max-height: 60px;
-      overflow-y: auto;
       flex-shrink: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      line-clamp: 2;
     }
-
-    .ca-chatbox-expanded .ca-chatbox-history {
+    .ca-chatbox-expanded .ca-chatbox-terminal {
       flex: 1;
-      overflow-y: auto;
-      padding: 10px 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .ca-chatbox-expanded .ca-chatbox-input-container {
-      display: flex;
-      gap: 8px;
-      padding: 10px 14px;
-      border-top: 1px solid #2a2a4a;
-      background: #16213e;
-      flex-shrink: 0;
+      overflow: hidden;
+      background: #0f1629;
     }
 
     /* ChatBox - Collapsed (Pill) */
@@ -205,7 +232,6 @@ function getStyles(): string {
       max-width: 260px;
       overflow: hidden;
     }
-
     .ca-chatbox-collapsed .ca-chatbox-header {
       display: flex;
       justify-content: space-between;
@@ -215,7 +241,6 @@ function getStyles(): string {
       cursor: grab;
       border-radius: 10px 10px 0 0;
     }
-
     .ca-chatbox-collapsed .ca-chatbox-preview {
       padding: 4px 10px 6px;
       font-size: 11px;
@@ -225,9 +250,7 @@ function getStyles(): string {
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-
-    .ca-chatbox-collapsed .ca-chatbox-history,
-    .ca-chatbox-collapsed .ca-chatbox-input-container {
+    .ca-chatbox-collapsed .ca-chatbox-terminal {
       display: none;
     }
 
@@ -240,22 +263,18 @@ function getStyles(): string {
       font-weight: 600;
       color: #fff;
     }
-
     .ca-chatbox-label {
       white-space: nowrap;
     }
-
     .ca-chatbox-status {
       font-size: 11px;
       font-weight: normal;
       color: #888;
     }
-
     .ca-chatbox-controls {
       display: flex;
       gap: 4px;
     }
-
     .ca-chatbox-btn {
       width: 22px;
       height: 22px;
@@ -270,123 +289,28 @@ function getStyles(): string {
       justify-content: center;
       transition: background 0.15s, color 0.15s;
     }
-
     .ca-chatbox-btn:hover {
       background: #2a2a4a;
       color: #e0e0e0;
     }
 
-    /* Chat messages */
-    .ca-chat-message {
-      max-width: 90%;
+    /* Highlight for selected text associated with a chatbox */
+    mark.ca-highlight {
+      background: rgba(99, 102, 241, 0.15);
+      outline: 2px solid rgba(99, 102, 241, 0.5);
+      border-radius: 2px;
+    }
+    .ca-highlight-msg {
+      outline: 2px solid rgba(99, 102, 241, 0.5);
+      border-radius: 4px;
     }
 
-    .ca-chat-user {
-      align-self: flex-end;
+    /* xterm.js inside our container */
+    .ca-chatbox-terminal .xterm {
+      height: 100%;
     }
-
-    .ca-chat-agent {
-      align-self: flex-start;
-    }
-
-    .ca-chat-label {
-      font-size: 11px;
-      font-weight: 600;
-      margin-bottom: 2px;
-      text-transform: uppercase;
-      letter-spacing: 0.3px;
-    }
-
-    .ca-chat-user .ca-chat-label {
-      color: #6366f1;
-      text-align: right;
-    }
-
-    .ca-chat-agent .ca-chat-label {
-      color: #22c55e;
-    }
-
-    .ca-chat-body {
-      padding: 8px 12px;
-      border-radius: 10px;
-      line-height: 1.5;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-
-    .ca-chat-user .ca-chat-body {
-      background: #312e81;
-      border-bottom-right-radius: 2px;
-    }
-
-    .ca-chat-agent .ca-chat-body {
-      background: #16213e;
-      border: 1px solid #2a2a4a;
-      border-bottom-left-radius: 2px;
-    }
-
-    /* Input */
-    .ca-chatbox-input {
-      flex: 1;
-      padding: 8px 10px;
-      border: 1px solid #2a2a4a;
-      border-radius: 6px;
-      background: #0f1629;
-      color: #e0e0e0;
-      font-family: inherit;
-      font-size: 13px;
-      resize: none;
-      outline: none;
-      transition: border-color 0.15s;
-    }
-
-    .ca-chatbox-input:focus {
-      border-color: #6366f1;
-    }
-
-    .ca-chatbox-input::placeholder {
-      color: #555;
-    }
-
-    .ca-chatbox-send {
-      padding: 8px 16px;
-      border: none;
-      border-radius: 6px;
-      background: #6366f1;
-      color: white;
-      font-size: 13px;
-      font-weight: 500;
-      cursor: pointer;
-      transition: background 0.15s;
-      white-space: nowrap;
-      align-self: flex-end;
-    }
-
-    .ca-chatbox-send:hover {
-      background: #4f46e5;
-    }
-
-    .ca-chatbox-send:disabled {
-      background: #3a3a6a;
-      cursor: not-allowed;
-    }
-
-    /* Scrollbar */
-    .ca-chatbox-history::-webkit-scrollbar {
-      width: 6px;
-    }
-
-    .ca-chatbox-history::-webkit-scrollbar-track {
-      background: transparent;
-    }
-
-    .ca-chatbox-history::-webkit-scrollbar-thumb {
-      background: #2a2a4a;
-      border-radius: 3px;
-    }
-
-    .ca-chatbox-history::-webkit-scrollbar-thumb:hover {
-      background: #3a3a6a;
+    .ca-chatbox-terminal .xterm-viewport {
+      overflow-y: auto;
     }
   `;
 }
@@ -409,10 +333,13 @@ new MutationObserver(() => {
       selectionBubble.destroy();
       selectionBubble = null;
     }
-    if (shadowHost) {
-      shadowHost.remove();
-      shadowHost = null;
-      shadowRoot = null;
+    if (bubbleHost) {
+      bubbleHost.remove();
+      bubbleHost = null;
+    }
+    if (styleEl) {
+      styleEl.remove();
+      styleEl = null;
     }
     currentAdapter = null;
     init();

@@ -1,0 +1,229 @@
+/**
+ * SessionManager — manages persistent PTY sessions keyed by chatId.
+ *
+ * Replaces AgentPool. Instead of one-shot `claude --print` per query,
+ * each annotation chat gets a long-lived interactive PTY session.
+ * Terminal output is streamed to subscribers (the browser extension).
+ */
+
+import * as path from 'path';
+import * as fs from 'fs';
+import { PtySession } from './pty-session';
+import { type AgentAdapter, defaultAdapter } from './agent-adapter';
+import { getAppDir } from '../util';
+
+const LOG = '[SessionManager]';
+const IDLE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
+const CLEANUP_INTERVAL_MS = 60 * 1000;  // check every 60s
+const MAX_SESSIONS = 10;
+
+export type OutputListener = (chatId: string, data: Buffer) => void;
+export type ExitListener = (chatId: string, exitCode: number) => void;
+
+interface SessionEntry {
+  chatId: string;
+  pty: PtySession;
+  state: 'running' | 'exited';
+  createdAt: number;
+  lastActive: number;
+  exitCode: number | null;
+  /** Client IDs subscribed to this session's output */
+  subscribers: Set<string>;
+}
+
+export class SessionManager {
+  private sessions = new Map<string, SessionEntry>();
+  private adapter: AgentAdapter;
+  private storageRoot: string;
+  private cleanupTimer: NodeJS.Timeout | null = null;
+
+  /** Called when a session produces terminal output */
+  onOutput: OutputListener = () => {};
+  /** Called when a session exits */
+  onExit: ExitListener = () => {};
+
+  constructor(adapter?: AgentAdapter, storageRoot?: string) {
+    this.adapter = adapter ?? defaultAdapter;
+    this.storageRoot = storageRoot ?? path.join(getAppDir(), 'chats');
+    this.startCleanupTimer();
+  }
+
+  /**
+   * Get or create a PTY session for a chat.
+   * If the session exists and is still running, returns it.
+   * If it exited or doesn't exist, creates a new one.
+   */
+  getOrCreate(chatId: string, cols = 120, rows = 40): SessionEntry {
+    const existing = this.sessions.get(chatId);
+    if (existing && existing.state === 'running') {
+      existing.lastActive = Date.now();
+      return existing;
+    }
+
+    // Clean up dead session if present
+    if (existing) {
+      this.sessions.delete(chatId);
+    }
+
+    // Evict oldest idle session if at capacity
+    if (this.sessions.size >= MAX_SESSIONS) {
+      this.evictOldest();
+    }
+
+    const cwd = path.join(this.storageRoot, chatId);
+    fs.mkdirSync(cwd, { recursive: true });
+
+    const launch = this.adapter.prepare(chatId, cwd);
+
+    const pty = PtySession.spawn({
+      binary: launch.binary,
+      args: launch.args,
+      cwd: cwd,
+      env: launch.env,
+      cols,
+      rows,
+      onData: (chunk) => {
+        const entry = this.sessions.get(chatId);
+        if (entry) {
+          entry.lastActive = Date.now();
+        }
+        this.onOutput(chatId, chunk);
+      },
+      onExit: (event) => {
+        const entry = this.sessions.get(chatId);
+        if (entry) {
+          entry.state = 'exited';
+          entry.exitCode = event.exitCode;
+        }
+        console.error(`${LOG} Session ${chatId} exited (code=${event.exitCode})`);
+        this.onExit(chatId, event.exitCode);
+      },
+    });
+
+    const entry: SessionEntry = {
+      chatId,
+      pty,
+      state: 'running',
+      createdAt: Date.now(),
+      lastActive: Date.now(),
+      exitCode: null,
+      subscribers: new Set(),
+    };
+    this.sessions.set(chatId, entry);
+    console.error(`${LOG} Created session: ${chatId} (pid=${pty.pid})`);
+    return entry;
+  }
+
+  /** Write terminal input to a session's PTY */
+  write(chatId: string, data: string): boolean {
+    const entry = this.sessions.get(chatId);
+    if (!entry || entry.state !== 'running') return false;
+    entry.lastActive = Date.now();
+    entry.pty.write(data);
+    return true;
+  }
+
+  /** Resize a session's PTY */
+  resize(chatId: string, cols: number, rows: number): boolean {
+    const entry = this.sessions.get(chatId);
+    if (!entry || entry.state !== 'running') return false;
+    entry.pty.resize(cols, rows);
+    return true;
+  }
+
+  /** Subscribe a client to a session's output */
+  subscribe(chatId: string, clientId: string): void {
+    const entry = this.sessions.get(chatId);
+    if (entry) entry.subscribers.add(clientId);
+  }
+
+  /** Unsubscribe a client from a session */
+  unsubscribe(chatId: string, clientId: string): void {
+    const entry = this.sessions.get(chatId);
+    if (entry) entry.subscribers.delete(clientId);
+  }
+
+  /** Unsubscribe a client from all sessions (on disconnect) */
+  unsubscribeAll(clientId: string): void {
+    for (const entry of this.sessions.values()) {
+      entry.subscribers.delete(clientId);
+    }
+  }
+
+  /** Destroy a specific session */
+  destroy(chatId: string): void {
+    const entry = this.sessions.get(chatId);
+    if (!entry) return;
+    if (entry.state === 'running') {
+      entry.pty.stop();
+    }
+    this.sessions.delete(chatId);
+    console.error(`${LOG} Destroyed session: ${chatId}`);
+  }
+
+  /** Get status for all sessions */
+  getStatus(): Record<string, unknown> {
+    return {
+      sessions: Array.from(this.sessions.values()).map((e) => ({
+        chat_id: e.chatId,
+        state: e.state,
+        pid: e.state === 'running' ? e.pty.pid : null,
+        subscribers: e.subscribers.size,
+        last_active: e.lastActive,
+        exit_code: e.exitCode,
+      })),
+      total: this.sessions.size,
+      max: MAX_SESSIONS,
+    };
+  }
+
+  /** Shut down all sessions */
+  shutdown(): void {
+    if (this.cleanupTimer) {
+      clearInterval(this.cleanupTimer);
+      this.cleanupTimer = null;
+    }
+    for (const [chatId, entry] of this.sessions) {
+      if (entry.state === 'running') {
+        entry.pty.stop();
+      }
+    }
+    this.sessions.clear();
+  }
+
+  set storageDir(dir: string) {
+    this.storageRoot = dir;
+  }
+
+  get storageDir(): string {
+    return this.storageRoot;
+  }
+
+  private evictOldest(): void {
+    let oldest: SessionEntry | null = null;
+    for (const entry of this.sessions.values()) {
+      if (!oldest || entry.lastActive < oldest.lastActive) {
+        oldest = entry;
+      }
+    }
+    if (oldest) {
+      this.destroy(oldest.chatId);
+    }
+  }
+
+  private startCleanupTimer(): void {
+    this.cleanupTimer = setInterval(() => {
+      const now = Date.now();
+      for (const [chatId, entry] of this.sessions) {
+        if (entry.state === 'exited') {
+          this.sessions.delete(chatId);
+          continue;
+        }
+        if (entry.subscribers.size === 0 && now - entry.lastActive > IDLE_TIMEOUT_MS) {
+          console.error(`${LOG} Idle timeout: ${chatId}`);
+          this.destroy(chatId);
+        }
+      }
+    }, CLEANUP_INTERVAL_MS);
+  }
+}

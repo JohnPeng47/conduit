@@ -1,7 +1,7 @@
 /**
  * Selection Bubble - shows "Ask Claude" when user selects text.
  *
- * Attaches to the shadow DOM root and positions itself near the selection.
+ * Attaches to the document DOM and positions itself near the selection.
  * Uses the ChatSiteAdapter to validate that the selection is inside a chat message.
  */
 
@@ -11,18 +11,18 @@ export type BubbleClickHandler = (chatSelection: ChatSelection) => void;
 
 export class SelectionBubble {
   private bubble: HTMLDivElement;
-  private shadowRoot: ShadowRoot;
+  private root: HTMLElement;
   private adapter: ChatSiteAdapter;
   private onAskClaude: BubbleClickHandler;
   private currentChatSelection: ChatSelection | null = null;
   private visible = false;
 
-  constructor(shadowRoot: ShadowRoot, adapter: ChatSiteAdapter, onAskClaude: BubbleClickHandler) {
-    this.shadowRoot = shadowRoot;
+  constructor(root: HTMLElement, adapter: ChatSiteAdapter, onAskClaude: BubbleClickHandler) {
+    this.root = root;
     this.adapter = adapter;
     this.onAskClaude = onAskClaude;
     this.bubble = this.createBubble();
-    this.shadowRoot.appendChild(this.bubble);
+    this.root.appendChild(this.bubble);
     this.attachListeners();
   }
 
@@ -71,8 +71,8 @@ export class SelectionBubble {
   }
 
   private handleMouseDown(e: MouseEvent): void {
-    const path = e.composedPath();
-    if (!path.includes(this.bubble)) {
+    // Use composedPath() to see through shadow DOM boundaries
+    if (!e.composedPath().includes(this.bubble)) {
       this.hide();
     }
   }

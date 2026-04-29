@@ -78,6 +78,9 @@ export class ConduitServer {
     console.error(`${LOG} Listening on ws://${this.host}:${this.port}`);
     onPortReady?.(this.port);
 
+    // Wire internal handler's sendTo so it can push to clients
+    this.internal.sendTo = (cid, env) => this.sendTo(cid, env);
+
     wss.on('connection', (ws, req) => {
       const remote = req.socket.remoteAddress;
       if (remote && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) {
@@ -102,8 +105,14 @@ export class ConduitServer {
         });
       });
 
-      ws.on('close', () => this.cleanup(clientId));
-      ws.on('error', () => this.cleanup(clientId));
+      ws.on('close', () => {
+        this.internal.onClientDisconnect(clientId);
+        this.cleanup(clientId);
+      });
+      ws.on('error', () => {
+        this.internal.onClientDisconnect(clientId);
+        this.cleanup(clientId);
+      });
 
       // WS-level ping to detect dead connections
       const pingInterval = setInterval(() => {
@@ -163,9 +172,11 @@ export class ConduitServer {
       return;
     }
 
-    // -- Request routing: agent → extension --
+    // -- Request routing --
     const isConduitMethod = CONDUIT_METHODS.has(msg.method);
-    if (!isConduitMethod || this.agents.has(clientId)) {
+
+    // Non-conduit methods from agents → forward to named extension
+    if (!isConduitMethod && this.agents.has(clientId)) {
       const targetClientId = this.extensions.get(msg.extension);
       if (targetClientId) {
         this.pendingRequests.set(msg.id, clientId);
@@ -175,8 +186,9 @@ export class ConduitServer {
       }
     }
 
-    // -- Internal handling --
-    const response = await this.internal.handle(msg);
+    // Conduit methods (from any sender) → internal handling
+    // Also handles non-conduit methods that couldn't be forwarded
+    const response = await this.internal.handle(msg, clientId);
     if (response) {
       this.msgLogger.log('out', response, 'conduit');
       this.sendTo(clientId, response);

@@ -15,7 +15,7 @@ import { parseArgs } from 'util';
 import { DEFAULT_WS_PORT } from './types';
 import { NativeServer, nativeWrite, isNativeMessaging } from './servers/native';
 import { ConduitServer } from './servers/ws';
-import { AgentPool } from './services/agent-pool';
+import { SessionManager } from './services/session-manager';
 import { InternalHandler } from './services/internal-handler';
 import { MessageLogger } from './services/logger';
 import { installAllSkills } from './services/skills';
@@ -31,7 +31,6 @@ function main(): void {
     options: {
       port: { type: 'string', default: String(DEFAULT_WS_PORT) },
       host: { type: 'string', default: '127.0.0.1' },
-      'pool-size': { type: 'string', default: '3' },
       'storage-root': { type: 'string' },
       'log-dir': { type: 'string' },
     },
@@ -40,7 +39,6 @@ function main(): void {
 
   const port = parseInt(args.port!, 10);
   const host = args.host!;
-  const poolSize = parseInt(args['pool-size']!, 10);
   const storageRoot = args['storage-root'];
   const logDir = args['log-dir'] || getAppDir();
 
@@ -65,8 +63,8 @@ function main(): void {
   const msgLogger = new MessageLogger(logDir);
   msgLogger.open();
 
-  const agentPool = new AgentPool(poolSize, storageRoot);
-  const internal = new InternalHandler(agentPool, logDir);
+  const sessionManager = new SessionManager(undefined, storageRoot);
+  const internal = new InternalHandler(sessionManager, logDir);
 
   // -- WS server --
   const wsServer = new ConduitServer(host, port, internal, msgLogger);
@@ -82,6 +80,7 @@ function main(): void {
   // -- Shutdown --
   const shutdown = () => {
     console.error(`${LOG} Shutting down...`);
+    sessionManager.shutdown();
     nativeServer.stop();
     msgLogger.close();
     logStream.end();

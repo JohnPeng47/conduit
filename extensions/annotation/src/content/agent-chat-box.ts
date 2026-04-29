@@ -1,60 +1,85 @@
 /**
  * AgentChatBox - the main annotation UI component.
  *
- * States:
- * - expanded: Sidebar panel with scrollable chat history
- * - collapsed: Small draggable pill with fixed position
+ * Renders an xterm.js terminal that streams a Claude Code PTY session
+ * via conduit. Each chatbox gets its own session (chatId/boxId).
  *
- * Chat history is displayed as a scrollable agent/user conversation.
+ * States:
+ * - expanded: Right-edge sidebar (position: fixed)
+ * - collapsed: Draggable pill (position: absolute, page-relative)
  */
 
+import { Terminal } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
 import { conduitClient } from '../lib/conduit-client';
-import { type ChatSelection, type ChatSiteAdapter, formatContext } from './adapters/adapter';
+import type { ChatSelection, ChatSiteAdapter } from './adapters/adapter';
 
 export interface ChatBoxState {
   id: string;
   chatId: string;
   chatSelection: ChatSelection;
-  position: { x: number; y: number };
+  /** Offset from the anchor (highlight bbox) top-right corner, in CSS pixels */
+  offset: { x: number; y: number };
+  /** Y-position of the highlight's top relative to the message's top, captured at creation time */
+  highlightYInMessage: number;
   expanded: boolean;
 }
 
-interface ConversationEntry {
-  role: 'user' | 'agent';
-  content: string;
-  timestamp: number;
+export interface PersistedChatBox {
+  boxId: string;
+  chatId: string;
+  selectionText: string;
+  messageIndex: number;
+  messageRole: 'human' | 'assistant';
+  /** Offset from the highlight anchor — preserved across reloads */
+  offsetX: number;
+  offsetY: number;
+  /** Highlight's top relative to message's top, in CSS pixels */
+  highlightYInMessage: number;
+  expanded: boolean;
 }
 
 export class AgentChatBox {
   private root: HTMLDivElement;
-  private shadowRoot: ShadowRoot;
+  private parentEl: HTMLElement;
   private adapter: ChatSiteAdapter;
   private state: ChatBoxState;
-  private conversation: ConversationEntry[] = [];
+  private sessionId: string;     // unique per chatbox: `${chatId}/${boxId}`
   private isDragging = false;
   private dragOffset = { x: 0, y: 0 };
-  private isQuerying = false;
+  private scrollListener: (() => void) | null = null;
+  private scrollContainer: Element | null = null;
+
+  // Terminal
+  private terminal: Terminal | null = null;
+  private fitAddon: FitAddon | null = null;
+  private terminalContainer!: HTMLDivElement;
+  private resizeObserver: ResizeObserver | null = null;
+  private cleanupOutput: (() => void) | null = null;
+  private cleanupExit: (() => void) | null = null;
+  private sessionCreated = false;
+  private sessionReady = false;
 
   // DOM references
   private container!: HTMLDivElement;
-  private chatHistory!: HTMLDivElement;
-  private inputArea!: HTMLTextAreaElement;
-  private sendBtn!: HTMLButtonElement;
   private statusEl!: HTMLSpanElement;
+  /** All <mark> elements wrapping the highlighted text (one per text node spanned). */
+  private highlightMarks: HTMLElement[] = [];
+  /** Set if we fell back to outlining the whole message (e.g., restored box, no live range). */
+  private highlightFallbackEl: HTMLElement | null = null;
 
-  constructor(shadowHost: ShadowRoot, adapter: ChatSiteAdapter, state: ChatBoxState) {
-    this.shadowRoot = shadowHost;
+  constructor(parentEl: HTMLElement, adapter: ChatSiteAdapter, state: ChatBoxState) {
+    this.parentEl = parentEl;
     this.adapter = adapter;
     this.state = state;
+    this.sessionId = `${state.chatId}/${state.id}`;
 
     this.root = document.createElement('div');
     this.root.className = 'ca-chatbox-wrapper';
     this.root.dataset.chatboxId = state.id;
 
     this.buildUI();
-    this.shadowRoot.appendChild(this.root);
-
-    this.loadHistory();
+    this.parentEl.appendChild(this.root);
 
     if (state.expanded) {
       this.expand();
@@ -65,7 +90,14 @@ export class AgentChatBox {
 
   destroy(): void {
     this.removeHighlight();
+    this.detachScrollListener();
+    this.cleanupOutput?.();
+    this.cleanupExit?.();
+    this.resizeObserver?.disconnect();
+    this.terminal?.dispose();
+    this.removePersistedState();
     this.root.remove();
+    // Server PTY session persists — don't destroy
   }
 
   getId(): string {
@@ -94,20 +126,14 @@ export class AgentChatBox {
         <button class="ca-chatbox-btn ca-btn-close" title="Close">x</button>
       </div>
     `;
-
     this.statusEl = header.querySelector('.ca-chatbox-status') as HTMLSpanElement;
 
     header.addEventListener('mousedown', this.onDragStart.bind(this));
-
     header.querySelector('.ca-btn-minimize')!.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (this.state.expanded) {
-        this.collapse();
-      } else {
-        this.expand();
-      }
+      if (this.state.expanded) this.collapse();
+      else this.expand();
     });
-
     header.querySelector('.ca-btn-close')!.addEventListener('click', (e) => {
       e.stopPropagation();
       this.destroy();
@@ -119,38 +145,95 @@ export class AgentChatBox {
     const text = this.state.chatSelection.text;
     preview.textContent = text.slice(0, 150) + (text.length > 150 ? '...' : '');
 
-    // Chat history area
-    this.chatHistory = document.createElement('div');
-    this.chatHistory.className = 'ca-chatbox-history';
-
-    // Input area
-    const inputContainer = document.createElement('div');
-    inputContainer.className = 'ca-chatbox-input-container';
-
-    this.inputArea = document.createElement('textarea');
-    this.inputArea.className = 'ca-chatbox-input';
-    this.inputArea.placeholder = 'Ask about this conversation...';
-    this.inputArea.rows = 2;
-    this.inputArea.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        this.sendQuery();
-      }
-    });
-
-    this.sendBtn = document.createElement('button');
-    this.sendBtn.className = 'ca-chatbox-send';
-    this.sendBtn.textContent = 'Send';
-    this.sendBtn.addEventListener('click', () => this.sendQuery());
-
-    inputContainer.appendChild(this.inputArea);
-    inputContainer.appendChild(this.sendBtn);
+    // Terminal container
+    this.terminalContainer = document.createElement('div');
+    this.terminalContainer.className = 'ca-chatbox-terminal';
 
     this.container.appendChild(header);
     this.container.appendChild(preview);
-    this.container.appendChild(this.chatHistory);
-    this.container.appendChild(inputContainer);
+    this.container.appendChild(this.terminalContainer);
     this.root.appendChild(this.container);
+  }
+
+  // -- Terminal --
+
+  private initTerminal(): void {
+    if (this.terminal) return;
+
+    this.terminal = new Terminal({
+      cursorBlink: true,
+      fontSize: 13,
+      fontFamily: "'Cascadia Code', 'Fira Code', 'JetBrains Mono', Menlo, Monaco, monospace",
+      theme: {
+        background: '#0f1629',
+        foreground: '#e0e0e0',
+        cursor: '#6366f1',
+        selectionBackground: '#312e81',
+      },
+      allowProposedApi: true,
+    });
+
+    this.fitAddon = new FitAddon();
+    this.terminal.loadAddon(this.fitAddon);
+    this.terminal.open(this.terminalContainer);
+
+    // Stop keyboard events from bubbling past our root into document/body
+    // where claude.ai might handle them. Bubble phase only (capture phase
+    // would prevent xterm itself from receiving events).
+    const stopBubble = (e: Event) => e.stopPropagation();
+    this.root.addEventListener('keydown', stopBubble, false);
+    this.root.addEventListener('keyup', stopBubble, false);
+    this.root.addEventListener('keypress', stopBubble, false);
+
+    // User keystrokes → conduit (drop input until session emits first output)
+    this.terminal.onData((data) => {
+      if (!this.sessionReady) return;
+      conduitClient.terminalInput(this.sessionId, data);
+    });
+
+    // Terminal output from conduit → xterm
+    this.cleanupOutput = conduitClient.onTerminalOutput(this.sessionId, (base64Data) => {
+      if (!this.sessionReady) {
+        this.sessionReady = true;
+        this.setStatus('');
+      }
+      const bytes = Uint8Array.from(atob(base64Data), (c) => c.charCodeAt(0));
+      this.terminal?.write(bytes);
+    });
+
+    this.cleanupExit = conduitClient.onTerminalExit(this.sessionId, (exitCode) => {
+      this.setStatus(`exited (${exitCode})`);
+    });
+
+    // Resize the PTY when the terminal container changes size
+    this.resizeObserver = new ResizeObserver(() => {
+      requestAnimationFrame(() => {
+        if (this.fitAddon && this.terminal && this.state.expanded) {
+          this.fitAddon.fit();
+          conduitClient.terminalResize(this.sessionId, this.terminal.cols, this.terminal.rows);
+        }
+      });
+    });
+    this.resizeObserver.observe(this.terminalContainer);
+
+    this.createSession();
+  }
+
+  private async createSession(): Promise<void> {
+    if (this.sessionCreated) return;
+    this.sessionCreated = true;
+    this.setStatus('connecting...');
+
+    try {
+      const cols = this.terminal?.cols ?? 120;
+      const rows = this.terminal?.rows ?? 40;
+      await conduitClient.terminalCreate(this.sessionId, cols, rows);
+      this.setStatus('initializing...');
+      // sessionReady flips true on first output
+    } catch (err) {
+      this.setStatus('error');
+      console.error('[AgentChatBox] Failed to create session:', err);
+    }
   }
 
   // -- State Management --
@@ -160,19 +243,26 @@ export class AgentChatBox {
     this.container.classList.remove('ca-chatbox-collapsed');
     this.container.classList.add('ca-chatbox-expanded');
 
+    // Sidebar: fixed to the right edge of the viewport
     this.root.style.position = 'fixed';
     this.root.style.right = '0';
     this.root.style.top = '0';
     this.root.style.left = 'auto';
     this.root.style.bottom = '0';
-    this.root.style.width = '400px';
+    this.root.style.width = '500px';
     this.root.style.height = '100vh';
     this.root.style.zIndex = '2147483646';
 
+    this.detachScrollListener();
     this.addHighlight();
-    this.scrollToBottom();
-    this.inputArea.focus();
-    this.savePosition();
+    this.saveState();
+
+    // Lazy-init terminal on first expand
+    requestAnimationFrame(() => {
+      this.initTerminal();
+      this.fitAddon?.fit();
+      this.terminal?.focus();
+    });
   }
 
   collapse(): void {
@@ -180,18 +270,88 @@ export class AgentChatBox {
     this.container.classList.remove('ca-chatbox-expanded');
     this.container.classList.add('ca-chatbox-collapsed');
 
+    // Pill: position:fixed in our DOM, but tracks the anchor message's
+    // viewport position via a scroll listener. The offset (state.offset)
+    // is preserved across reloads relative to the anchor.
     this.root.style.position = 'fixed';
     this.root.style.right = 'auto';
-    this.root.style.top = 'auto';
     this.root.style.bottom = 'auto';
     this.root.style.width = 'auto';
     this.root.style.height = 'auto';
-    this.root.style.left = `${this.state.position.x}px`;
-    this.root.style.top = `${this.state.position.y}px`;
     this.root.style.zIndex = '2147483646';
 
+    this.updatePillPosition();
+    this.attachScrollListener();
     this.removeHighlight();
-    this.savePosition();
+    this.saveState();
+  }
+
+  private pillRetryAttempts = 0;
+
+  /** Recompute pill viewport position from anchor message's bounding box + saved offset. */
+  private updatePillPosition(): void {
+    const anchor = this.findMessageElement();
+    if (!anchor) {
+      // Anchor not in DOM yet (page still loading) — retry a few times
+      if (this.pillRetryAttempts < 20) {
+        this.pillRetryAttempts++;
+        setTimeout(() => this.updatePillPosition(), 200);
+      } else {
+        // Give up and place the pill at a reasonable visible spot
+        this.root.style.left = `${window.innerWidth - 280}px`;
+        this.root.style.top = `100px`;
+      }
+      return;
+    }
+    this.pillRetryAttempts = 0;
+    const rect = anchor.getBoundingClientRect();
+    // Anchor y = top of the highlighted text (offset within the message), not top of message
+    const anchorTop = rect.top + this.state.highlightYInMessage;
+    const x = rect.right + this.state.offset.x;
+    const y = anchorTop + this.state.offset.y;
+    this.root.style.left = `${x}px`;
+    this.root.style.top = `${y}px`;
+  }
+
+  /** Listen to scroll events on the chat scroll container and the window. */
+  private attachScrollListener(): void {
+    this.detachScrollListener();
+    this.scrollContainer = this.findScrollContainer();
+    this.scrollListener = () => {
+      if (!this.isDragging) this.updatePillPosition();
+    };
+    if (this.scrollContainer) {
+      this.scrollContainer.addEventListener('scroll', this.scrollListener, { passive: true });
+    }
+    window.addEventListener('scroll', this.scrollListener, { passive: true });
+    window.addEventListener('resize', this.scrollListener, { passive: true });
+  }
+
+  private detachScrollListener(): void {
+    if (!this.scrollListener) return;
+    if (this.scrollContainer) {
+      this.scrollContainer.removeEventListener('scroll', this.scrollListener);
+    }
+    window.removeEventListener('scroll', this.scrollListener);
+    window.removeEventListener('resize', this.scrollListener);
+    this.scrollListener = null;
+    this.scrollContainer = null;
+  }
+
+  /** Find the nearest scrollable ancestor of the anchor message. */
+  private findScrollContainer(): Element | null {
+    const anchor = this.findMessageElement();
+    if (!anchor) return null;
+    let el: Element | null = anchor.parentElement;
+    while (el) {
+      const s = getComputedStyle(el);
+      if (s.overflow === 'auto' || s.overflow === 'scroll' ||
+          s.overflowY === 'auto' || s.overflowY === 'scroll') {
+        return el;
+      }
+      el = el.parentElement;
+    }
+    return null;
   }
 
   // -- Drag Handling --
@@ -201,28 +361,36 @@ export class AgentChatBox {
     if (this.state.expanded) return;
 
     this.isDragging = true;
-    const rect = this.root.getBoundingClientRect();
-    this.dragOffset.x = e.clientX - rect.left;
-    this.dragOffset.y = e.clientY - rect.top;
+    const rootRect = this.root.getBoundingClientRect();
+    // Cursor offset within the pill (in viewport coords)
+    this.dragOffset.x = e.clientX - rootRect.left;
+    this.dragOffset.y = e.clientY - rootRect.top;
 
     this.addHighlight();
 
     const onMove = (ev: MouseEvent) => {
       if (!this.isDragging) return;
-      const x = ev.clientX - this.dragOffset.x;
-      const y = ev.clientY - this.dragOffset.y;
-      this.root.style.left = `${x}px`;
-      this.root.style.top = `${y}px`;
-      this.state.position.x = x;
-      this.state.position.y = y;
+      // New pill viewport position
+      const left = ev.clientX - this.dragOffset.x;
+      const top = ev.clientY - this.dragOffset.y;
+      this.root.style.left = `${left}px`;
+      this.root.style.top = `${top}px`;
+
+      // Recompute offset relative to the highlight's CURRENT position
+      // (highlight top = messageRect.top + highlightYInMessage)
+      const anchor = this.findMessageElement();
+      if (anchor) {
+        const a = anchor.getBoundingClientRect();
+        const anchorTop = a.top + this.state.highlightYInMessage;
+        this.state.offset.x = left - a.right;
+        this.state.offset.y = top - anchorTop;
+      }
     };
 
     const onUp = () => {
       this.isDragging = false;
-      if (!this.state.expanded) {
-        this.removeHighlight();
-      }
-      this.savePosition();
+      if (!this.state.expanded) this.removeHighlight();
+      this.saveState();
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', onUp);
     };
@@ -234,129 +402,183 @@ export class AgentChatBox {
   // -- Highlight --
 
   private addHighlight(): void {
+    this.removeHighlight();
+    const range = this.state.chatSelection.range;
+    if (!range || range.collapsed) {
+      // No live range — for restored boxes, fall back to message outline
+      const el = this.findMessageElement();
+      if (el) {
+        el.classList.add('ca-highlight-msg');
+        this.highlightFallbackEl = el as HTMLElement;
+      }
+      return;
+    }
     try {
-      const selection = document.getSelection();
-      if (selection) {
-        selection.removeAllRanges();
-        selection.addRange(this.state.chatSelection.range);
+      this.highlightMarks = wrapRangeInMarks(range);
+      if (this.highlightMarks.length === 0) {
+        throw new Error('no text nodes wrapped');
       }
     } catch {
-      // Range may have been invalidated by DOM changes
+      // Couldn't wrap (no text nodes / DOM weirdness) — outline the message
+      const el = this.findMessageElement();
+      if (el) {
+        el.classList.add('ca-highlight-msg');
+        this.highlightFallbackEl = el as HTMLElement;
+      }
     }
   }
 
   private removeHighlight(): void {
-    const selection = document.getSelection();
-    if (selection) {
-      selection.removeAllRanges();
-    }
-  }
-
-  // -- Chat --
-
-  private async sendQuery(): Promise<void> {
-    const query = this.inputArea.value.trim();
-    if (!query || this.isQuerying) return;
-
-    const chatId = this.state.chatId;
-
-    this.addMessage('user', query);
-    this.inputArea.value = '';
-    this.isQuerying = true;
-    this.sendBtn.disabled = true;
-    this.setStatus('thinking...');
-
-    try {
-      // Lazy context: re-scrape DOM up to the selected message
-      const messages = this.adapter.getMessagesUpTo(this.state.chatSelection.message);
-      let context = formatContext(messages);
-
-      // Include previous annotation conversation for continuity
-      if (this.conversation.length > 2) {
-        const prevExchanges = this.conversation
-          .slice(0, -1)
-          .map((e) => `${e.role === 'user' ? 'User' : 'Agent'}: ${e.content}`)
-          .join('\n');
-        context += `\n\n--- Previous annotation discussion ---\n${prevExchanges}`;
+    // Unwrap any marks we created
+    for (const mark of this.highlightMarks) {
+      const parent = mark.parentNode;
+      if (!parent) continue;
+      while (mark.firstChild) {
+        parent.insertBefore(mark.firstChild, mark);
       }
+      parent.removeChild(mark);
+      parent.normalize(); // merge adjacent text nodes back together
+    }
+    this.highlightMarks = [];
 
-      const result = await conduitClient.query(query, context, chatId);
-      this.addMessage('agent', result.response);
-      this.setStatus('');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.addMessage('agent', `Error: ${msg}`);
-      this.setStatus('error');
-    } finally {
-      this.isQuerying = false;
-      this.sendBtn.disabled = false;
+    // Remove the fallback outline class if we used it
+    if (this.highlightFallbackEl) {
+      this.highlightFallbackEl.classList.remove('ca-highlight-msg');
+      this.highlightFallbackEl = null;
     }
   }
 
-  private addMessage(role: 'user' | 'agent', content: string): void {
-    this.conversation.push({ role, content, timestamp: Date.now() });
+  /** Find the DOM element associated with the selected message (works for restored boxes too). */
+  private findMessageElement(): Element | null {
+    // Try via the live Range first
+    try {
+      const range = this.state.chatSelection.range;
+      if (range && !range.collapsed) {
+        const node = range.startContainer;
+        const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node as Element;
+        const msg = el?.closest(
+          '[data-testid="user-message"], .font-claude-response, [data-testid^="chat-message-"]',
+        );
+        if (msg) return msg;
+      }
+    } catch { /* range invalid after restore */ }
 
-    const msgEl = document.createElement('div');
-    msgEl.className = `ca-chat-message ca-chat-${role}`;
-
-    const label = document.createElement('div');
-    label.className = 'ca-chat-label';
-    label.textContent = role === 'user' ? 'You' : 'Claude Agent';
-
-    const body = document.createElement('div');
-    body.className = 'ca-chat-body';
-    body.textContent = content;
-
-    msgEl.appendChild(label);
-    msgEl.appendChild(body);
-    this.chatHistory.appendChild(msgEl);
-    this.scrollToBottom();
+    // Fall back to message index
+    const all = document.querySelectorAll('[data-testid="user-message"], .font-claude-response');
+    const idx = this.state.chatSelection.message.index;
+    if (idx >= 0 && idx < all.length) return all[idx];
+    return null;
   }
+
+  /** Default offset for a new chatbox: pill sits 8px to the right of the anchor's right edge, same y. */
+  static defaultOffset(): { x: number; y: number } {
+    return { x: 8, y: 0 };
+  }
+
+  // -- Status --
 
   private setStatus(status: string): void {
     this.statusEl.textContent = status ? `(${status})` : '';
   }
 
-  private scrollToBottom(): void {
-    requestAnimationFrame(() => {
-      this.chatHistory.scrollTop = this.chatHistory.scrollHeight;
-    });
-  }
+  // -- Persistence --
 
-  private async loadHistory(): Promise<void> {
-    try {
-      const entries = await conduitClient.getChatHistory(this.state.chatId);
-      for (const entry of entries) {
-        this.addMessage('user', entry.query);
-        this.addMessage('agent', entry.response);
-      }
-    } catch {
-      // History may not exist yet
-    }
-  }
-
-  private savePosition(): void {
-    const key = `ca-position-${this.state.chatId}-${this.state.id}`;
-    const data = {
-      x: this.state.position.x,
-      y: this.state.position.y,
+  private saveState(): void {
+    const key = `ca-box-${this.state.chatId}/${this.state.id}`;
+    const data: PersistedChatBox = {
+      boxId: this.state.id,
+      chatId: this.state.chatId,
+      selectionText: this.state.chatSelection.text,
+      messageIndex: this.state.chatSelection.message.index,
+      messageRole: this.state.chatSelection.message.role,
+      offsetX: this.state.offset.x,
+      offsetY: this.state.offset.y,
+      highlightYInMessage: this.state.highlightYInMessage,
       expanded: this.state.expanded,
     };
     try {
       localStorage.setItem(key, JSON.stringify(data));
-    } catch {
-      // localStorage may be full or unavailable
-    }
+    } catch { /* */ }
   }
 
-  static loadPosition(chatId: string, boxId: string): { x: number; y: number; expanded: boolean } | null {
-    const key = `ca-position-${chatId}-${boxId}`;
+  private removePersistedState(): void {
     try {
-      const data = localStorage.getItem(key);
-      if (data) return JSON.parse(data);
-    } catch {
-      // ignore
-    }
-    return null;
+      localStorage.removeItem(`ca-box-${this.state.chatId}/${this.state.id}`);
+    } catch { /* */ }
   }
+
+  static loadPersistedBoxes(chatId: string): PersistedChatBox[] {
+    const prefix = `ca-box-${chatId}/`;
+    const boxes: PersistedChatBox[] = [];
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key?.startsWith(prefix)) {
+          const raw = localStorage.getItem(key);
+          if (raw) boxes.push(JSON.parse(raw));
+        }
+      }
+    } catch { /* */ }
+    return boxes;
+  }
+}
+
+/**
+ * Wrap each text segment that intersects the range in its own <mark>
+ * element with class `ca-highlight`. Handles ranges that span multiple
+ * elements (e.g., a selection across several paragraphs).
+ *
+ * Returns the array of <mark> elements created. Caller owns cleanup
+ * (unwrap + parent.normalize()).
+ */
+function wrapRangeInMarks(range: Range): HTMLElement[] {
+  // Collect every text node that intersects the range.
+  // We collect first, then mutate, because mutation invalidates the walker.
+  const textNodes: Text[] = [];
+  const walker = document.createTreeWalker(
+    range.commonAncestorContainer,
+    NodeFilter.SHOW_TEXT,
+    {
+      acceptNode: (node) =>
+        range.intersectsNode(node) && (node.nodeValue?.length ?? 0) > 0
+          ? NodeFilter.FILTER_ACCEPT
+          : NodeFilter.FILTER_REJECT,
+    },
+  );
+  let n: Node | null;
+  while ((n = walker.nextNode())) textNodes.push(n as Text);
+
+  // Capture range bounds before mutating (splitText can move nodes).
+  const startContainer = range.startContainer;
+  const startOffset = range.startOffset;
+  const endContainer = range.endContainer;
+  const endOffset = range.endOffset;
+
+  const marks: HTMLElement[] = [];
+  for (const node of textNodes) {
+    if (!node.parentNode) continue;
+    const len = node.nodeValue?.length ?? 0;
+    if (len === 0) continue;
+
+    // Determine which slice of this text node lies inside the range.
+    const start = node === startContainer ? startOffset : 0;
+    const end = node === endContainer ? endOffset : len;
+    if (start >= end) continue;
+
+    // Split off the leading portion (outside the range).
+    let middle: Text = node;
+    if (start > 0) middle = middle.splitText(start);
+    // Split off the trailing portion (outside the range).
+    if (end - start < (middle.nodeValue?.length ?? 0)) {
+      middle.splitText(end - start);
+    }
+
+    // Wrap the middle slice in a <mark>.
+    const mark = document.createElement('mark');
+    mark.className = 'ca-highlight';
+    middle.parentNode!.insertBefore(mark, middle);
+    mark.appendChild(middle);
+    marks.push(mark);
+  }
+  return marks;
 }

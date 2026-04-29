@@ -15,6 +15,7 @@
     "default_title": "Claude Annotation"
   },
   "permissions": [
+    "alarms",
     "storage",
     "tabs"
   ],

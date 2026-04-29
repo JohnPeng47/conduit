@@ -12,7 +12,7 @@ export default defineConfig({
       fileName: () => 'conduit.js',
     },
     rollupOptions: {
-      external: ['ws', 'fs', 'path', 'os', 'util', 'child_process', 'net'],
+      external: ['ws', 'fs', 'path', 'os', 'util', 'child_process', 'net', 'node-pty', '@xterm/headless', '@xterm/addon-serialize'],
     },
     sourcemap: true,
     minify: false,
