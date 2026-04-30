@@ -38,6 +38,9 @@ export class InternalHandler {
     sessionManager.onExit = (chatId, exitCode) => {
       this.broadcastTerminalExit(chatId, exitCode);
     };
+    sessionManager.onReplay = (clientId, chatId, data) => {
+      this.sendTerminalOutputTo(clientId, chatId, data);
+    };
   }
 
   async handle(msg: ConduitEnvelope, clientId?: string): Promise<Record<string, unknown> | null> {
@@ -190,6 +193,16 @@ export class InternalHandler {
     for (const clientId of entry.subscribers) {
       this.sendTo(clientId, envelope);
     }
+  }
+
+  private sendTerminalOutputTo(clientId: string, chatId: string, data: Buffer): void {
+    this.sendTo(clientId, {
+      extension: '_conduit',
+      id: `replay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      ts: Date.now(),
+      method: 'terminal_output',
+      params: { chat_id: chatId, data: data.toString('base64') },
+    });
   }
 
   private broadcastTerminalExit(chatId: string, exitCode: number): void {

@@ -10,15 +10,18 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { PtySession } from './pty-session';
 import { type AgentAdapter, defaultAdapter } from './agent-adapter';
+import { createTrustWatcher, type TrustWatcher } from './claude-trust';
 import { getAppDir } from '../util';
 
 const LOG = '[SessionManager]';
 const IDLE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 const CLEANUP_INTERVAL_MS = 60 * 1000;  // check every 60s
 const MAX_SESSIONS = 10;
+const REPLAY_BUFFER_BYTES = 256 * 1024; // 256 KB per session
 
 export type OutputListener = (chatId: string, data: Buffer) => void;
 export type ExitListener = (chatId: string, exitCode: number) => void;
+export type ReplayListener = (clientId: string, chatId: string, data: Buffer) => void;
 
 interface SessionEntry {
   chatId: string;
@@ -29,6 +32,10 @@ interface SessionEntry {
   exitCode: number | null;
   /** Client IDs subscribed to this session's output */
   subscribers: Set<string>;
+  /** Watches PTY output for claude's "trust this folder?" prompt and auto-confirms. */
+  trustWatcher: TrustWatcher | null;
+  /** Rolling buffer of recent terminal output, replayed to new subscribers. */
+  outputBuffer: Buffer;
 }
 
 export class SessionManager {
@@ -41,6 +48,8 @@ export class SessionManager {
   onOutput: OutputListener = () => {};
   /** Called when a session exits */
   onExit: ExitListener = () => {};
+  /** Called to replay buffered output to a single newly-subscribed client */
+  onReplay: ReplayListener = () => {};
 
   constructor(adapter?: AgentAdapter, storageRoot?: string) {
     this.adapter = adapter ?? defaultAdapter;
@@ -75,6 +84,7 @@ export class SessionManager {
 
     const launch = this.adapter.prepare(chatId, cwd);
 
+    let entry!: SessionEntry;
     const pty = PtySession.spawn({
       binary: launch.binary,
       args: launch.args,
@@ -83,24 +93,25 @@ export class SessionManager {
       cols,
       rows,
       onData: (chunk) => {
-        const entry = this.sessions.get(chatId);
         if (entry) {
           entry.lastActive = Date.now();
+          entry.trustWatcher?.feed(chunk);
+          entry.outputBuffer = appendCapped(entry.outputBuffer, chunk, REPLAY_BUFFER_BYTES);
         }
         this.onOutput(chatId, chunk);
       },
       onExit: (event) => {
-        const entry = this.sessions.get(chatId);
         if (entry) {
           entry.state = 'exited';
           entry.exitCode = event.exitCode;
+          entry.trustWatcher?.cancel();
         }
         console.error(`${LOG} Session ${chatId} exited (code=${event.exitCode})`);
         this.onExit(chatId, event.exitCode);
       },
     });
 
-    const entry: SessionEntry = {
+    entry = {
       chatId,
       pty,
       state: 'running',
@@ -108,6 +119,8 @@ export class SessionManager {
       lastActive: Date.now(),
       exitCode: null,
       subscribers: new Set(),
+      trustWatcher: createTrustWatcher((data) => pty.write(data)),
+      outputBuffer: Buffer.alloc(0),
     };
     this.sessions.set(chatId, entry);
     console.error(`${LOG} Created session: ${chatId} (pid=${pty.pid})`);
@@ -131,10 +144,17 @@ export class SessionManager {
     return true;
   }
 
-  /** Subscribe a client to a session's output */
+  /** Subscribe a client to a session's output. Replays the rolling output buffer
+   *  so the client immediately sees the current terminal state — needed for
+   *  resumed sessions where the PTY is idle and won't produce new output. */
   subscribe(chatId: string, clientId: string): void {
     const entry = this.sessions.get(chatId);
-    if (entry) entry.subscribers.add(clientId);
+    if (!entry) return;
+    const isNew = !entry.subscribers.has(clientId);
+    entry.subscribers.add(clientId);
+    if (isNew && entry.outputBuffer.length > 0) {
+      this.onReplay(clientId, chatId, entry.outputBuffer);
+    }
   }
 
   /** Unsubscribe a client from a session */
@@ -154,6 +174,7 @@ export class SessionManager {
   destroy(chatId: string): void {
     const entry = this.sessions.get(chatId);
     if (!entry) return;
+    entry.trustWatcher?.cancel();
     if (entry.state === 'running') {
       entry.pty.stop();
     }
@@ -226,4 +247,11 @@ export class SessionManager {
       }
     }, CLEANUP_INTERVAL_MS);
   }
+}
+
+function appendCapped(buf: Buffer, chunk: Buffer, cap: number): Buffer {
+  if (chunk.length === 0) return buf;
+  const combined = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+  if (combined.length <= cap) return combined;
+  return combined.slice(combined.length - cap);
 }
