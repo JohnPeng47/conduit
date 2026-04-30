@@ -23,6 +23,9 @@ export interface ChatBoxState {
   /** Y-position of the highlight's top relative to the message's top, captured at creation time */
   highlightYInMessage: number;
   expanded: boolean;
+  /** Whether the highlighted text has already been pasted into the PTY. Once true,
+   *  reopens don't re-paste — the text is already in claude's chat history. */
+  seeded: boolean;
 }
 
 export interface PersistedChatBox {
@@ -37,6 +40,8 @@ export interface PersistedChatBox {
   /** Highlight's top relative to message's top, in CSS pixels */
   highlightYInMessage: number;
   expanded: boolean;
+  /** Whether the highlighted text was already pasted into the PTY on first open. */
+  seeded: boolean;
 }
 
 export class AgentChatBox {
@@ -196,6 +201,7 @@ export class AgentChatBox {
       if (!this.sessionReady) {
         this.sessionReady = true;
         this.setStatus('');
+        if (!this.state.seeded) this.seedHighlightedText();
       }
       const bytes = Uint8Array.from(atob(base64Data), (c) => c.charCodeAt(0));
       this.terminal?.write(bytes);
@@ -346,7 +352,7 @@ export class AgentChatBox {
     while (el) {
       const s = getComputedStyle(el);
       if (s.overflow === 'auto' || s.overflow === 'scroll' ||
-          s.overflowY === 'auto' || s.overflowY === 'scroll') {
+        s.overflowY === 'auto' || s.overflowY === 'scroll') {
         return el;
       }
       el = el.parentElement;
@@ -481,6 +487,24 @@ export class AgentChatBox {
     this.statusEl.textContent = status ? `(${status})` : '';
   }
 
+  /** Paste the highlighted text into claude's input box on first open, so the
+   *  user has the excerpt ready to ask about. Bracketed paste mode prevents
+   *  claude from interpreting the text as keystrokes; the trailing \n inside
+   *  the paste leaves the cursor on a fresh line for the user's question. */
+  private seedHighlightedText(): void {
+    if (this.state.seeded) return;
+    this.state.seeded = true;
+    this.saveState();
+    const text = this.state.chatSelection.text;
+    if (!text) return;
+    // Wait for claude's TUI to finish rendering its input box (trust auto-confirm
+    // takes ~100ms; banner + input render needs another beat).
+    setTimeout(() => {
+      const seq = `\x1b[200~${text}\n\x1b[201~`;
+      conduitClient.terminalInput(this.sessionId, seq);
+    }, 1000);
+  }
+
   // -- Persistence --
 
   private saveState(): void {
@@ -495,6 +519,7 @@ export class AgentChatBox {
       offsetY: this.state.offset.y,
       highlightYInMessage: this.state.highlightYInMessage,
       expanded: this.state.expanded,
+      seeded: this.state.seeded,
     };
     try {
       localStorage.setItem(key, JSON.stringify(data));

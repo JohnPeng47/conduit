@@ -59,6 +59,9 @@ function init(): void {
         offset: { x: box.offsetX ?? 8, y: box.offsetY ?? 0 },
         highlightYInMessage: box.highlightYInMessage ?? 0,
         expanded: false, // always restore collapsed
+        // Default to seeded for legacy persisted boxes — they've already had
+        // their conversation, don't re-paste on resume.
+        seeded: box.seeded ?? true,
       };
       const chatBox = new AgentChatBox(document.body, currentAdapter!, state);
       chatBoxes.set(box.boxId, chatBox);
@@ -93,6 +96,7 @@ function onAskClaude(chatSelection: ChatSelection): void {
     offset: AgentChatBox.defaultOffset(),
     highlightYInMessage,
     expanded: true,
+    seeded: false,
   };
 
   const chatBox = new AgentChatBox(document.body, currentAdapter, state);

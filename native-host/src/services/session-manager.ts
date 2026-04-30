@@ -146,13 +146,18 @@ export class SessionManager {
 
   /** Subscribe a client to a session's output. Replays the rolling output buffer
    *  so the client immediately sees the current terminal state — needed for
-   *  resumed sessions where the PTY is idle and won't produce new output. */
+   *  resumed sessions where the PTY is idle and won't produce new output.
+   *
+   *  We always replay (not just for first subscribe) because the SW client ID
+   *  persists across page reloads: the same WS client may already be in
+   *  subscribers from before the reload, but the content script's xterm is
+   *  fresh and needs to redraw. Claude's TUI uses absolute-position escapes,
+   *  so a re-replay is idempotent. */
   subscribe(chatId: string, clientId: string): void {
     const entry = this.sessions.get(chatId);
     if (!entry) return;
-    const isNew = !entry.subscribers.has(clientId);
     entry.subscribers.add(clientId);
-    if (isNew && entry.outputBuffer.length > 0) {
+    if (entry.outputBuffer.length > 0) {
       this.onReplay(clientId, chatId, entry.outputBuffer);
     }
   }
