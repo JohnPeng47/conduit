@@ -1,9 +1,5 @@
 /**
- * PtySession — wraps node-pty to spawn a real pseudo-terminal.
- *
- * Gives the child process a real TTY so it produces colored output,
- * handles interactive prompts, and behaves like a normal terminal.
- * Adapted from kanban's pty-session.ts.
+ * PtySession wraps node-pty to spawn a real pseudo-terminal.
  */
 
 import * as pty from 'node-pty';
@@ -88,7 +84,6 @@ export class PtySession {
 
   stop(): void {
     this.ptyProcess.kill();
-    // Also try to kill the process group on unix
     if (process.platform !== 'win32' && this.ptyProcess.pid > 0) {
       try { process.kill(-this.ptyProcess.pid, 'SIGTERM'); } catch { /* */ }
     }

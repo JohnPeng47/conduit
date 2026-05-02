@@ -1,23 +1,19 @@
 /**
- * SessionManager — manages persistent PTY sessions keyed by chatId.
- *
- * Replaces AgentPool. Instead of one-shot `claude --print` per query,
- * each annotation chat gets a long-lived interactive PTY session.
- * Terminal output is streamed to subscribers (the browser extension).
+ * SessionManager manages persistent PTY sessions keyed by chatId.
  */
 
 import * as path from 'path';
 import * as fs from 'fs';
 import { PtySession } from './pty-session';
-import { type AgentAdapter, defaultAdapter } from './agent-adapter';
-import { createTrustWatcher, type TrustWatcher } from './claude-trust';
+import { defaultAdapter } from '../adapters/registry';
+import type { AgentAdapter, AgentOutputHandler, LegacyQueryInput } from '../adapters/types';
 import { getAppDir } from '../util';
 
 const LOG = '[SessionManager]';
-const IDLE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
-const CLEANUP_INTERVAL_MS = 60 * 1000;  // check every 60s
+const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+const CLEANUP_INTERVAL_MS = 60 * 1000;
 const MAX_SESSIONS = 10;
-const REPLAY_BUFFER_BYTES = 256 * 1024; // 256 KB per session
+const REPLAY_BUFFER_BYTES = 256 * 1024;
 
 export type OutputListener = (chatId: string, data: Buffer) => void;
 export type ExitListener = (chatId: string, exitCode: number) => void;
@@ -30,11 +26,8 @@ interface SessionEntry {
   createdAt: number;
   lastActive: number;
   exitCode: number | null;
-  /** Client IDs subscribed to this session's output */
   subscribers: Set<string>;
-  /** Watches PTY output for claude's "trust this folder?" prompt and auto-confirms. */
-  trustWatcher: TrustWatcher | null;
-  /** Rolling buffer of recent terminal output, replayed to new subscribers. */
+  outputHandlers: AgentOutputHandler[];
   outputBuffer: Buffer;
 }
 
@@ -44,11 +37,8 @@ export class SessionManager {
   private storageRoot: string;
   private cleanupTimer: NodeJS.Timeout | null = null;
 
-  /** Called when a session produces terminal output */
   onOutput: OutputListener = () => {};
-  /** Called when a session exits */
   onExit: ExitListener = () => {};
-  /** Called to replay buffered output to a single newly-subscribed client */
   onReplay: ReplayListener = () => {};
 
   constructor(adapter?: AgentAdapter, storageRoot?: string) {
@@ -57,11 +47,6 @@ export class SessionManager {
     this.startCleanupTimer();
   }
 
-  /**
-   * Get or create a PTY session for a chat.
-   * If the session exists and is still running, returns it.
-   * If it exited or doesn't exist, creates a new one.
-   */
   getOrCreate(chatId: string, cols = 120, rows = 40): SessionEntry {
     const existing = this.sessions.get(chatId);
     if (existing && existing.state === 'running') {
@@ -69,12 +54,11 @@ export class SessionManager {
       return existing;
     }
 
-    // Clean up dead session if present
     if (existing) {
+      this.disposeOutputHandlers(existing);
       this.sessions.delete(chatId);
     }
 
-    // Evict oldest idle session if at capacity
     if (this.sessions.size >= MAX_SESSIONS) {
       this.evictOldest();
     }
@@ -82,20 +66,22 @@ export class SessionManager {
     const cwd = path.join(this.storageRoot, chatId);
     fs.mkdirSync(cwd, { recursive: true });
 
-    const launch = this.adapter.prepare(chatId, cwd);
+    const launch = this.adapter.prepareSession({ chatId, cwd, cols, rows });
 
     let entry!: SessionEntry;
     const pty = PtySession.spawn({
       binary: launch.binary,
       args: launch.args,
-      cwd: cwd,
+      cwd: launch.cwd ?? cwd,
       env: launch.env,
       cols,
       rows,
       onData: (chunk) => {
         if (entry) {
           entry.lastActive = Date.now();
-          entry.trustWatcher?.feed(chunk);
+          for (const handler of entry.outputHandlers) {
+            handler.feed(chunk);
+          }
           entry.outputBuffer = appendCapped(entry.outputBuffer, chunk, REPLAY_BUFFER_BYTES);
         }
         this.onOutput(chatId, chunk);
@@ -104,7 +90,7 @@ export class SessionManager {
         if (entry) {
           entry.state = 'exited';
           entry.exitCode = event.exitCode;
-          entry.trustWatcher?.cancel();
+          this.disposeOutputHandlers(entry);
         }
         console.error(`${LOG} Session ${chatId} exited (code=${event.exitCode})`);
         this.onExit(chatId, event.exitCode);
@@ -119,15 +105,18 @@ export class SessionManager {
       lastActive: Date.now(),
       exitCode: null,
       subscribers: new Set(),
-      trustWatcher: createTrustWatcher((data) => pty.write(data)),
+      outputHandlers: this.adapter.createOutputHandlers?.({
+        chatId,
+        cwd,
+        write: (data) => pty.write(data),
+      }) ?? [],
       outputBuffer: Buffer.alloc(0),
     };
     this.sessions.set(chatId, entry);
-    console.error(`${LOG} Created session: ${chatId} (pid=${pty.pid})`);
+    console.error(`${LOG} Created ${this.adapter.id} session: ${chatId} (pid=${pty.pid})`);
     return entry;
   }
 
-  /** Write terminal input to a session's PTY */
   write(chatId: string, data: string): boolean {
     const entry = this.sessions.get(chatId);
     if (!entry || entry.state !== 'running') return false;
@@ -136,7 +125,6 @@ export class SessionManager {
     return true;
   }
 
-  /** Resize a session's PTY */
   resize(chatId: string, cols: number, rows: number): boolean {
     const entry = this.sessions.get(chatId);
     if (!entry || entry.state !== 'running') return false;
@@ -144,15 +132,6 @@ export class SessionManager {
     return true;
   }
 
-  /** Subscribe a client to a session's output. Replays the rolling output buffer
-   *  so the client immediately sees the current terminal state — needed for
-   *  resumed sessions where the PTY is idle and won't produce new output.
-   *
-   *  We always replay (not just for first subscribe) because the SW client ID
-   *  persists across page reloads: the same WS client may already be in
-   *  subscribers from before the reload, but the content script's xterm is
-   *  fresh and needs to redraw. Claude's TUI uses absolute-position escapes,
-   *  so a re-replay is idempotent. */
   subscribe(chatId: string, clientId: string): void {
     const entry = this.sessions.get(chatId);
     if (!entry) return;
@@ -162,24 +141,30 @@ export class SessionManager {
     }
   }
 
-  /** Unsubscribe a client from a session */
   unsubscribe(chatId: string, clientId: string): void {
     const entry = this.sessions.get(chatId);
     if (entry) entry.subscribers.delete(clientId);
   }
 
-  /** Unsubscribe a client from all sessions (on disconnect) */
   unsubscribeAll(clientId: string): void {
     for (const entry of this.sessions.values()) {
       entry.subscribers.delete(clientId);
     }
   }
 
-  /** Destroy a specific session */
+  getSubscribers(chatId: string): string[] {
+    return Array.from(this.sessions.get(chatId)?.subscribers ?? []);
+  }
+
+  formatQueryInput(input: LegacyQueryInput): string {
+    return this.adapter.formatQueryInput?.(input)
+      ?? (input.context ? `${input.context}\n\n${input.query}\n` : `${input.query}\n`);
+  }
+
   destroy(chatId: string): void {
     const entry = this.sessions.get(chatId);
     if (!entry) return;
-    entry.trustWatcher?.cancel();
+    this.disposeOutputHandlers(entry);
     if (entry.state === 'running') {
       entry.pty.stop();
     }
@@ -187,9 +172,12 @@ export class SessionManager {
     console.error(`${LOG} Destroyed session: ${chatId}`);
   }
 
-  /** Get status for all sessions */
   getStatus(): Record<string, unknown> {
     return {
+      adapter: {
+        id: this.adapter.id,
+        display_name: this.adapter.displayName,
+      },
       sessions: Array.from(this.sessions.values()).map((e) => ({
         chat_id: e.chatId,
         state: e.state,
@@ -203,13 +191,13 @@ export class SessionManager {
     };
   }
 
-  /** Shut down all sessions */
   shutdown(): void {
     if (this.cleanupTimer) {
       clearInterval(this.cleanupTimer);
       this.cleanupTimer = null;
     }
-    for (const [chatId, entry] of this.sessions) {
+    for (const [, entry] of this.sessions) {
+      this.disposeOutputHandlers(entry);
       if (entry.state === 'running') {
         entry.pty.stop();
       }
@@ -223,6 +211,13 @@ export class SessionManager {
 
   get storageDir(): string {
     return this.storageRoot;
+  }
+
+  private disposeOutputHandlers(entry: SessionEntry): void {
+    for (const handler of entry.outputHandlers) {
+      handler.dispose();
+    }
+    entry.outputHandlers = [];
   }
 
   private evictOldest(): void {
@@ -242,6 +237,7 @@ export class SessionManager {
       const now = Date.now();
       for (const [chatId, entry] of this.sessions) {
         if (entry.state === 'exited') {
+          this.disposeOutputHandlers(entry);
           this.sessions.delete(chatId);
           continue;
         }

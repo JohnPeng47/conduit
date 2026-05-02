@@ -6,7 +6,7 @@
  * this reads the extension service worker's internal logs.
  */
 
-import { capturedLogs } from '../../../../../lib/extension/js/log-capture';
+import { capturedLogs } from '../../../../../lib/clients/extension/js/log-capture';
 import {
   type ToolDefinition,
   type ToolResult,

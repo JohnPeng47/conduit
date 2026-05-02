@@ -1,15 +1,13 @@
-/**
- * Skill installer — reads conduit.json manifests from extensions/
- * and copies skills + commands to ~/.claude/commands/.
- */
-
 import * as fs from 'fs';
 import * as path from 'path';
-import type { ConduitManifest } from '../types';
+import type { ConduitManifest } from '../../types';
 
-const LOG = '[Skills]';
+const LOG = '[ClaudeSkills]';
 
-export function installAllSkills(projectDir: string): void {
+/**
+ * Install extension-contributed commands into Claude Code's command directory.
+ */
+export function installClaudeSkills(projectDir: string): void {
   const extensionsDir = path.join(projectDir, 'extensions');
   if (!fs.existsSync(extensionsDir)) {
     console.error(`${LOG} Extensions directory not found: ${extensionsDir}`);

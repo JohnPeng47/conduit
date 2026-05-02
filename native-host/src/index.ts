@@ -15,10 +15,10 @@ import { parseArgs } from 'util';
 import { DEFAULT_WS_PORT } from './types';
 import { NativeServer, nativeWrite, isNativeMessaging } from './servers/native';
 import { ConduitServer } from './servers/ws';
-import { SessionManager } from './services/session-manager';
-import { InternalHandler } from './services/internal-handler';
+import { defaultAdapter } from './adapters/registry';
+import { SessionManager } from './sessions/session-manager';
+import { InternalHandler } from './protocol/internal-handler';
 import { MessageLogger } from './services/logger';
-import { installAllSkills } from './services/skills';
 import { getAppDir } from './util';
 
 const LOG = '[Conduit]';
@@ -63,7 +63,7 @@ function main(): void {
   const msgLogger = new MessageLogger(logDir);
   msgLogger.open();
 
-  const sessionManager = new SessionManager(undefined, storageRoot);
+  const sessionManager = new SessionManager(defaultAdapter, storageRoot);
   const internal = new InternalHandler(sessionManager, logDir);
 
   // -- WS server --
@@ -74,7 +74,7 @@ function main(): void {
   const nativeServer = new NativeServer({
     wsPort: port,
     getConnections: () => wsServer.getConnectionsSnapshot(),
-    onConnect: () => installAllSkills(PROJECT_DIR),
+    onConnect: () => defaultAdapter.installExtensionAssets?.(PROJECT_DIR),
   });
 
   // -- Shutdown --

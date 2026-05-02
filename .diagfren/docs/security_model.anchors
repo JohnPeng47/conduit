@@ -1,6 +1,0 @@
-# anchor-text                          code-ref                                                          label
-127.0.0.1                              native-host/conduit.py:35                                             HOST constant (localhost binding)
-origin check                           native-host/conduit.py:340-345                                       Application-level localhost verification
-route_envelope                         native-host/conduit.py:360                                            Capability routing by extension name
-extensions                             native-host/conduit.py:372-376                                       Extension registration map
-CONDUIT_PORT_LIST                      lib/types.ts:55-66                                                   Well-known port list

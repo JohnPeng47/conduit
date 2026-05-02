@@ -34,7 +34,8 @@ WSL = is_wsl()
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(SCRIPT_DIR)
-CONDUIT_SCRIPT = os.path.join(SCRIPT_DIR, "conduit.py")
+CONDUIT_JS = os.path.join(PROJECT_DIR, "dist", "native-host", "conduit.js")
+CONDUIT_SRC = os.path.join(SCRIPT_DIR, "src", "index.ts")
 CONDUIT_DIST = os.path.join(PROJECT_DIR, "dist", "conduit")
 
 
@@ -162,8 +163,8 @@ def check_prerequisites() -> bool:
 
     info(f"Python: {sys.version.split()[0]}")
 
-    if not os.path.exists(CONDUIT_SCRIPT):
-        error(f"Host script not found: {CONDUIT_SCRIPT}")
+    if not os.path.exists(CONDUIT_SRC):
+        error(f"Host source not found: {CONDUIT_SRC}")
         ok = False
 
     # Check for claude CLI
@@ -171,13 +172,6 @@ def check_prerequisites() -> bool:
         info("Claude CLI: found")
     else:
         warn("Claude CLI not found - agents won't work until installed")
-
-    # Check for websockets
-    try:
-        import websockets  # noqa: F401
-        info("websockets: installed")
-    except ImportError:
-        warn("websockets not installed - will attempt to install")
 
     return ok
 
@@ -209,26 +203,13 @@ def build_extension() -> bool:
         error("dist/conduit not found after build")
         return False
 
+    if os.path.exists(CONDUIT_JS):
+        info(f"Native host build: {CONDUIT_JS}")
+    else:
+        error(f"Native host build not found: {CONDUIT_JS}")
+        return False
+
     return True
-
-
-# -- Python deps --
-
-def install_python_deps():
-    header("Python dependencies")
-    try:
-        import websockets  # noqa: F401
-        info("websockets: already installed")
-        return True
-    except ImportError:
-        pass
-
-    info("Installing websockets...")
-    result = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "websockets"],
-        check=False,
-    )
-    return result.returncode == 0
 
 
 # -- Chrome profiles --
@@ -387,16 +368,16 @@ def _debug_extensions(profile: dict):
 def create_wrapper() -> str:
     """Create the platform-specific wrapper that Chrome launches.
 
-    On WSL, Chrome (Windows) needs a .bat that calls wsl.exe to run Python.
+    On WSL, Chrome (Windows) needs a .bat that calls wsl.exe to run Node.
     """
     os.makedirs(APP_DIR, exist_ok=True)
 
     if SYSTEM == "Windows":
         bat_path = os.path.join(APP_DIR, "conduit.bat")
-        python_exe = sys.executable.replace("/", "\\")
-        host_win = CONDUIT_SCRIPT.replace("/", "\\")
+        node_exe = (shutil.which("node") or "node").replace("/", "\\")
+        host_win = CONDUIT_JS.replace("/", "\\")
         with open(bat_path, "w") as f:
-            f.write(f'@echo off\r\n"{python_exe}" "{host_win}" %*\r\n')
+            f.write(f'@echo off\r\n"{node_exe}" "{host_win}" %*\r\n')
         info(f"Created wrapper: {bat_path}")
         return bat_path
     elif WSL:
@@ -413,13 +394,19 @@ def create_wrapper() -> str:
         # Prefer the current distro (WSL_DISTRO_NAME env var)
         distro = os.environ.get("WSL_DISTRO_NAME", distros[0] if distros else "Ubuntu")
         info(f"WSL distro: {distro}")
+        node_path = shutil.which("node") or "node"
         with open(bat_path, "w") as f:
-            f.write(f'@echo off\r\nwsl.exe -d {distro} -- {sys.executable} {CONDUIT_SCRIPT} %*\r\n')
+            f.write(f'@echo off\r\nwsl.exe -d {distro} -- {node_path} {CONDUIT_JS} %*\r\n')
         info(f"Created WSL wrapper: {bat_path}")
         return bat_path
     else:
-        os.chmod(CONDUIT_SCRIPT, 0o755)
-        return CONDUIT_SCRIPT
+        sh_path = os.path.join(APP_DIR, "conduit.sh")
+        node_path = shutil.which("node") or "node"
+        with open(sh_path, "w") as f:
+            f.write(f'#!/bin/sh\nexec "{node_path}" "{CONDUIT_JS}" "$@"\n')
+        os.chmod(sh_path, 0o755)
+        info(f"Created wrapper: {sh_path}")
+        return sh_path
 
 
 def register_native_host(extension_ids: list[str]):
@@ -499,7 +486,7 @@ def main():
     platform_label = f"WSL ({SYSTEM})" if WSL else SYSTEM
     print(f"  Platform: {platform_label} ({platform.machine()})")
     print(f"  Project:  {PROJECT_DIR}")
-    print(f"  Host:     {CONDUIT_SCRIPT}")
+    print(f"  Host:     {CONDUIT_JS}")
     print(f"  App dir:  {APP_DIR}")
     if WSL:
         print(f"  App dir (Win): {wsl_to_win(APP_DIR)}")
@@ -520,8 +507,9 @@ def main():
         if not os.path.isdir(CONDUIT_DIST):
             error("dist/conduit not found. Run without --skip-build first.")
             sys.exit(1)
-
-    install_python_deps()
+        if not os.path.exists(CONDUIT_JS):
+            error(f"{CONDUIT_JS} not found. Run without --skip-build first.")
+            sys.exit(1)
 
     os.makedirs(APP_DIR, exist_ok=True)
 

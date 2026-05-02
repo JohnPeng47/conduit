@@ -1,6 +1,6 @@
 /**
- * Re-exports core types from lib/types.ts and defines
- * tool-related helper types used by agent clients.
+ * Re-exports core protocol types and defines tool-related helper types used by
+ * agent clients.
  */
 
 export {
@@ -8,7 +8,7 @@ export {
   type ConduitManifest,
   DEFAULT_WS_PORT,
   DEFAULT_WS_URL,
-} from '../../types';
+} from '../../protocol/types';
 
 // -- Tool-specific param/result shapes (convenience types for agents) --
 

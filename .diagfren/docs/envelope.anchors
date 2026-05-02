@@ -1,9 +1,0 @@
-# anchor-text                          code-ref                                                          label
-ConduitEnvelope                        lib/types.ts:14-30                                                   Envelope type definition
-browser-ws-client.py                   extensions/webrig/commands/browser-ws-client.py:49-59                 Envelope builder function
-route_envelope                         native-host/conduit.py:360                                            Main routing logic
-pending_requests                       native-host/conduit.py:410                                            Request-response correlation map
-extensions["webrig"]                   native-host/conduit.py:372-376                                       Extension registration storage
-_handle_internal                       native-host/conduit.py:428                                            Internal method handler
-AgentPool.execute_query                native-host/conduit.py:245                                            Claude Code CLI execution
-extension_connected                    lib/extension/js/ws-client.ts:162-169                                 Extension registration on WS open

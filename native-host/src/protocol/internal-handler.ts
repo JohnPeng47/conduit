@@ -1,15 +1,11 @@
 /**
- * InternalHandler — handles conduit-processed messages (category 1).
- *
- * Dispatches terminal_create, terminal_input, terminal_resize, terminal_destroy,
- * get_status, set_storage_root, get_chat_history, sw_log.
- * These messages are never forwarded.
+ * InternalHandler handles conduit-processed messages.
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
 import type { ConduitEnvelope } from '../types';
-import type { SessionManager } from './session-manager';
+import type { SessionManager } from '../sessions/session-manager';
 import { getAppDir } from '../util';
 
 const LOG = '[InternalHandler]';
@@ -19,7 +15,6 @@ export class InternalHandler {
   private logDir: string;
   getConnections: () => Array<{ client_id: string; name: string; is_extension: boolean }>;
 
-  /** Callback to send an envelope to a specific client */
   sendTo: (clientId: string, envelope: Record<string, unknown>) => void = () => {};
 
   constructor(
@@ -31,7 +26,6 @@ export class InternalHandler {
     this.logDir = logDir || getAppDir();
     this.getConnections = getConnections || (() => []);
 
-    // Wire session output → subscribers
     sessionManager.onOutput = (chatId, data) => {
       this.broadcastTerminalOutput(chatId, data);
     };
@@ -45,8 +39,6 @@ export class InternalHandler {
 
   async handle(msg: ConduitEnvelope, clientId?: string): Promise<Record<string, unknown> | null> {
     const method = msg.method;
-
-    // -- Terminal methods --
 
     if (method === 'terminal_create') {
       const p = (msg.params ?? {}) as Record<string, unknown>;
@@ -70,7 +62,7 @@ export class InternalHandler {
 
       const ok = this.sessionManager.write(chatId, data);
       if (!ok) return this.makeError(msg, 404, 'Session not found or exited');
-      return null; // fire-and-forget
+      return null;
     }
 
     if (method === 'terminal_resize') {
@@ -81,7 +73,7 @@ export class InternalHandler {
       if (!chatId) return this.makeError(msg, 400, 'chat_id is required');
 
       this.sessionManager.resize(chatId, cols, rows);
-      return null; // fire-and-forget
+      return null;
     }
 
     if (method === 'terminal_destroy') {
@@ -102,16 +94,11 @@ export class InternalHandler {
       return this.makeResponse(msg, { chat_id: chatId, status: 'subscribed' });
     }
 
-    // -- Legacy/shared methods --
-
     if (method === 'warm_pool') {
-      // No-op now — sessions are created on demand
       return this.makeResponse(msg, { status: this.sessionManager.getStatus() });
     }
 
     if (method === 'query') {
-      // Legacy query path — create a session if needed, write the query,
-      // and let the terminal output stream back via terminal_output
       const p = (msg.params ?? {}) as Record<string, string>;
       const chatId = p.chat_id || 'unknown';
       const query = p.query || '';
@@ -122,11 +109,7 @@ export class InternalHandler {
         this.sessionManager.subscribe(chatId, clientId);
       }
 
-      // Send the query as terminal input
-      const prompt = context
-        ? `<chat_context>\n${context}\n</chat_context>\n\n${query}\n`
-        : `${query}\n`;
-      this.sessionManager.write(chatId, prompt);
+      this.sessionManager.write(chatId, this.sessionManager.formatQueryInput({ query, context }));
 
       return this.makeResponse(msg, {
         chat_id: chatId,
@@ -170,18 +153,11 @@ export class InternalHandler {
     return null;
   }
 
-  /** Called when a client disconnects — clean up subscriptions */
   onClientDisconnect(clientId: string): void {
     this.sessionManager.unsubscribeAll(clientId);
   }
 
-  // -- Broadcasting --
-
   private broadcastTerminalOutput(chatId: string, data: Buffer): void {
-    const sessions = (this.sessionManager as any).sessions as Map<string, { subscribers: Set<string> }>;
-    const entry = sessions.get(chatId);
-    if (!entry) return;
-
     const envelope = {
       extension: '_conduit',
       id: `out-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -190,7 +166,7 @@ export class InternalHandler {
       params: { chat_id: chatId, data: data.toString('base64') },
     };
 
-    for (const clientId of entry.subscribers) {
+    for (const clientId of this.sessionManager.getSubscribers(chatId)) {
       this.sendTo(clientId, envelope);
     }
   }
@@ -206,10 +182,6 @@ export class InternalHandler {
   }
 
   private broadcastTerminalExit(chatId: string, exitCode: number): void {
-    const sessions = (this.sessionManager as any).sessions as Map<string, { subscribers: Set<string> }>;
-    const entry = sessions.get(chatId);
-    if (!entry) return;
-
     const envelope = {
       extension: '_conduit',
       id: `exit-${Date.now()}`,
@@ -218,12 +190,10 @@ export class InternalHandler {
       params: { chat_id: chatId, exit_code: exitCode },
     };
 
-    for (const clientId of entry.subscribers) {
+    for (const clientId of this.sessionManager.getSubscribers(chatId)) {
       this.sendTo(clientId, envelope);
     }
   }
-
-  // -- Helpers --
 
   private makeResponse(msg: ConduitEnvelope, result: unknown): Record<string, unknown> {
     return { extension: msg.extension, id: msg.id, ts: Date.now(), method: msg.method, result };

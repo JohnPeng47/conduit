@@ -10,7 +10,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import type { ConduitEnvelope } from '../types';
 import { CONDUIT_PORT_LIST, CONDUIT_METHODS } from '../types';
 import type { MessageLogger } from '../services/logger';
-import type { InternalHandler } from '../services/internal-handler';
+import type { InternalHandler } from '../protocol/internal-handler';
 
 const LOG = '[ConduitServer]';
 

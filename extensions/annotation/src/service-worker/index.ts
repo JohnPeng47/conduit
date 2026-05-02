@@ -6,7 +6,7 @@
  * Relays pushed terminal_output/exit events to content script tabs.
  */
 
-import { ConduitExtensionClient } from '../../../../lib/extension/js/ws-client';
+import { ConduitExtensionClient } from '../../../../lib/clients/extension/js/ws-client';
 
 const LOG = '[AnnotationSW]';
 

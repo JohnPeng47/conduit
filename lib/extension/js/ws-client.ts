@@ -17,11 +17,11 @@
  *   client.connect();
  */
 
-import { type ConduitEnvelope, DEFAULT_WS_PORT, CONDUIT_PORT_LIST } from '../../types';
+import { type ConduitEnvelope, DEFAULT_WS_PORT, CONDUIT_PORT_LIST } from '../../protocol/types';
 import { type CapturedLog, capturedLogs, activate as activateLogCapture, startForwarding, stopForwarding } from './log-capture';
 
-export { DEFAULT_WS_PORT, CONDUIT_PORT_LIST } from '../../types';
-export type { ConduitEnvelope } from '../../types';
+export { DEFAULT_WS_PORT, CONDUIT_PORT_LIST } from '../../protocol/types';
+export type { ConduitEnvelope } from '../../protocol/types';
 export { capturedLogs, type CapturedLog } from './log-capture';
 
 export interface ExtensionClientConfig {

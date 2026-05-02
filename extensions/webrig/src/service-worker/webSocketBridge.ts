@@ -6,8 +6,8 @@
  * All messages use ConduitEnvelope format.
  */
 
-import { ConduitExtensionClient } from '../../../../lib/extension/js/ws-client';
-import type { ConduitEnvelope } from '../../../../lib/types';
+import { ConduitExtensionClient } from '../../../../lib/clients/extension/js/ws-client';
+import type { ConduitEnvelope } from '../../../../lib/protocol/types';
 import { toolRegistry } from '../tools/registry';
 import { tabManager } from './tabManager';
 
